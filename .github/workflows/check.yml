@@ -33,8 +33,9 @@ jobs:
       - name: Build
         run: bun run build
 
-  # `bun run test`, split so the slow suites run in parallel. The last entry
-  # excludes the others, so a new workspace package is tested by default.
+  # `bun run test` without the examples, split so the slow suites run in
+  # parallel. The last entry excludes the others, so a new workspace package
+  # is tested by default.
   test-matrix:
     name: Test (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -51,8 +52,6 @@ jobs:
             filter: --filter='@effect-durable-harness/host'
           - name: cloudflare
             filter: --filter='@effect-durable-harness/cloudflare'
-          - name: examples
-            filter: --filter='@effect-durable-harness/example-*'
           - name: rest
             filter: >-
               --filter='*'

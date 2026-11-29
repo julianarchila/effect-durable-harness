@@ -261,27 +261,26 @@ describe("Sandbox", () => {
         const taskId = (yield* toolTask(opened)) as TaskId;
         const secret = yield* Effect.provide(Effect.service(Bridge.BridgeSecret), SecretLive);
         const token = yield* secret.sign(taskId);
-        const path = `${Bridge.PATH_PREFIX}/${taskId}/c1`;
-        const body = { _tag: "Call", tool: "get_readings", args: { sensor: "t1", page: 3 } };
+        const message = {
+          _tag: "Call",
+          tool: "get_readings",
+          args: { sensor: "t1", page: 3 },
+        } as const;
+        const request = { taskId, key: "c1", authorization: `Bearer ${token}`, message };
 
-        const retried = yield* opened.serve({ path, token, body });
-        assert.deepStrictEqual(retried, {
-          status: 200,
-          body: { ok: { values: [31, 32], next: null } },
-        });
+        const retried = yield* opened.serve(request);
+        assert.deepStrictEqual(retried, { ok: { values: [31, 32], next: null } });
         assert.strictEqual(runs["get_readings"], 1);
 
-        const forged = yield* opened.serve({ path, token: "forged", body });
-        assert.strictEqual(forged.status, 401);
+        const forged = yield* Effect.flip(
+          opened.serve({ ...request, authorization: "Bearer forged" }),
+        );
+        assert.strictEqual(forged._tag, "BridgeUnauthorized");
 
         yield* Deferred.succeed(gate, undefined);
         yield* opened.harness.awaitIdle.pipe(Effect.timeout("5 seconds"));
-        const late = yield* opened.serve({
-          path: `${Bridge.PATH_PREFIX}/${taskId}/c9`,
-          token,
-          body,
-        });
-        assert.strictEqual(late.status, 410);
+        const late = yield* Effect.flip(opened.serve({ ...request, key: "c9" }));
+        assert.strictEqual(late._tag, "BridgeCallEnded");
         yield* opened.close;
       }),
   );

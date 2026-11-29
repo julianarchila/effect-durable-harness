@@ -2,12 +2,9 @@ import * as Alchemy from "alchemy";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { expect } from "vitest";
-import type { SessionStatus } from "../src/SandboxSession.ts";
+import type { SessionStatus } from "../src/protocol.ts";
+import { crash, eventually, submit } from "./support.ts";
 
 /**
  * The sandbox on a Cloudflare Container (local workerd + Docker by default; `ALCHEMY_TEST_DEV=0` deploys): commands
@@ -25,48 +22,8 @@ const { test, beforeAll, afterAll, deploy, destroy } = Test.make({
 const stack = beforeAll(deploy(Stack), { timeout: 600_000 });
 afterAll.skipIf(!!process.env.NO_DESTROY)(destroy(Stack), { timeout: 300_000 });
 
-const base = (url: string) => url.replace(/\/+$/u, "");
 let sessions = 0;
 const sessionName = (label: string) => `${label}-${process.pid}-${sessions++}`;
-
-const request = <A>(make: () => HttpClientRequest.HttpClientRequest) =>
-  Effect.gen(function* () {
-    const client = yield* HttpClient.HttpClient;
-    const response = yield* client.execute(make()).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      // A fresh deployment, and a container's first start, can fail for a while.
-      Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
-    );
-    // SAFETY: the Worker answers the method's JSON result.
-    return (yield* response.json) as A;
-  }).pipe(Effect.orDie);
-
-const submit = (url: string, name: string, text: string) =>
-  request(() =>
-    HttpClientRequest.post(`${base(url)}/session/${name}/submit`).pipe(
-      HttpClientRequest.bodyText(text),
-    ),
-  );
-
-const status = (url: string, name: string) =>
-  request<SessionStatus>(() => HttpClientRequest.get(`${base(url)}/session/${name}`));
-
-const crash = (url: string, name: string) =>
-  Effect.gen(function* () {
-    const client = yield* HttpClient.HttpClient;
-    yield* client.execute(HttpClientRequest.post(`${base(url)}/session/${name}/crash`));
-  }).pipe(Effect.orDie);
-
-/** Polls the status every second, at most `times` times, until `done`. */
-const eventually = (
-  url: string,
-  name: string,
-  done: (current: SessionStatus) => boolean,
-  times = 120,
-) =>
-  status(url, name).pipe(
-    Effect.repeat({ schedule: Schedule.spaced("1 second"), until: done, times }),
-  );
 
 const settled = (count: number) => (current: SessionStatus) =>
   current.results.length >= count && current.tasks.length === 0;
@@ -148,7 +105,7 @@ test(
     const { url } = yield* stack;
     const name = sessionName("long");
     yield* submit(url, name, "bash:sleep 45; echo done");
-    const current = yield* eventually(url, name, settled(1), 180);
+    const current = yield* eventually(url, name, settled(1), { times: 180 });
     expect(current.results[0]?.text).toBe("done\n\n[exit code 0]");
   }),
   { timeout: 300_000 },

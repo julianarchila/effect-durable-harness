@@ -1,67 +1,76 @@
 /**
- * The example's Worker.
- *
- * - `POST /session/:name/submit` with a text body submits it to the Session `:name`.
- * - `GET /session/:name` answers its status.
- * - `POST /session/:name/crash` resets its object.
- * - Requests to the bridge host (`harness.internal/s/:objectId/...`) come only from containers, through the
- *   object's interception: they go to that object's `bridge`.
+ * The example's Worker: serves `ExampleApi`. Bridge requests reach it only from containers, through their object's
+ * interception (host `harness.internal`), and go to that object.
  */
 import { compatibility } from "@effect-durable-harness/cloudflare";
-import { PATH_PREFIX } from "@effect-durable-harness/sandbox/Bridge";
+import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as Etag from "effect/http/Etag";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import { ExampleApi } from "./protocol.ts";
 import { SandboxSession, SandboxSessionLive } from "./SandboxSession.ts";
 
-const sessionRoute = /^\/session\/([a-zA-Z0-9_-]+)(?:\/(submit|crash))?$/u;
-const bridgeRoute = /^\/s\/([0-9a-f]+)(\/.*)$/u;
+// Workers have no file system: the API never serves files, and advertises no compression.
+const HttpPlatformStub = Layer.succeed(HttpPlatform.HttpPlatform, {
+  platform: "web",
+  compression: {
+    algorithms: new Set<HttpPlatform.CompressionAlgorithm>(),
+    compressResponse: (response) => Effect.succeed(response),
+  },
+  fileResponse: () => Effect.die("HttpPlatform.fileResponse not supported"),
+  fileWebResponse: () => Effect.die("HttpPlatform.fileWebResponse not supported"),
+});
 
 export default class Api extends Cloudflare.Worker<Api>()(
   "Api",
   { main: import.meta.url, compatibility: compatibility() },
   Effect.gen(function* () {
     const sessions = yield* SandboxSession;
-    return {
-      fetch: Effect.gen(function* () {
-        const request = yield* HttpServerRequest;
-        const url = new URL(request.url, "http://worker");
-        const bridge = bridgeRoute.exec(url.pathname);
-        if (bridge !== null && request.headers["host"] === "harness.internal") {
-          const [, objectId = "", path = ""] = bridge;
-          if (!path.startsWith(PATH_PREFIX)) return HttpServerResponse.empty({ status: 404 });
-          const body = yield* request.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
-            Effect.orElseSucceed(() => null),
-          );
-          const authorization = request.headers["authorization"] ?? "";
-          const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : null;
-          const response = yield* sessions
-            .get(sessions.idFromString(objectId))
-            .bridge(path, token, body);
-          return yield* HttpServerResponse.json(response.body, { status: response.status });
-        }
-        const route = sessionRoute.exec(url.pathname);
-        if (route === null) return HttpServerResponse.empty({ status: 404 });
-        const [, name = "", action] = route;
-        const session = sessions.getByName(name);
-        if (action === "submit") {
-          const text = yield* request.text;
-          return yield* HttpServerResponse.json(yield* session.submit(text));
-        }
-        if (action === "crash") {
-          yield* session.crash().pipe(Effect.catchCause(() => Effect.void));
-          return HttpServerResponse.empty({ status: 204 });
-        }
-        return yield* HttpServerResponse.json(yield* session.status());
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logError("api: request failed", cause).pipe(
-            Effect.andThen(HttpServerResponse.json({ error: "Internal error" }, { status: 500 })),
-          ),
+
+    const SessionsLive = HttpApiBuilder.group(ExampleApi, "sessions", (handlers) =>
+      handlers
+        .handle("submit", ({ params, payload }) =>
+          sessions.getByName(params.name).submit(payload).pipe(Effect.orDie),
+        )
+        .handle("status", ({ params }) =>
+          sessions.getByName(params.name).status().pipe(Effect.orDie),
+        )
+        .handle("crash", ({ params }) =>
+          sessions
+            .getByName(params.name)
+            .crash()
+            .pipe(Effect.catchCause(() => Effect.void)),
         ),
+    );
+
+    const BridgeLive = HttpApiBuilder.group(ExampleApi, "bridge", (handlers) =>
+      handlers.handle("call", ({ params, headers, payload }) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest;
+          if (request.headers["host"] !== "harness.internal") {
+            return yield* new Bridge.BridgeUnauthorized({ message: "Not from a container" });
+          }
+          return yield* sessions.get(sessions.idFromString(params.objectId)).bridge({
+            taskId: params.taskId,
+            key: params.key,
+            authorization: headers.authorization,
+            message: payload,
+          });
+        }),
+      ),
+    );
+
+    return {
+      fetch: HttpApiBuilder.layer(ExampleApi).pipe(
+        Layer.provide([SessionsLive, BridgeLive]),
+        Layer.provide([Etag.layer, HttpPlatformStub, Path.layer]),
+        HttpRouter.toHttpEffect,
       ),
     };
   }).pipe(Effect.provide(SandboxSessionLive)),

@@ -6,13 +6,10 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { expect } from "vitest";
 import { expected } from "../../src/agent.ts";
-import type { SessionStatus } from "../../src/SandboxSession.ts";
+import type { SessionStatus } from "../../src/protocol.ts";
+import { eventually, submit } from "../support.ts";
 
 /**
  * A real model (Gemini 4 Hydrogen) on local workerd with Docker: a task it can only do by writing a program that
@@ -41,21 +38,6 @@ const TASK =
   "(every page). File one report with save_report that lists each sensor's average and maximum with 2 decimals " +
   "and names the sensor with the highest average. Then tell me which sensor is the hottest.";
 
-const base = (url: string) => url.replace(/\/+$/u, "");
-
-const request = <A>(make: () => HttpClientRequest.HttpClientRequest) =>
-  Effect.gen(function* () {
-    const client = yield* HttpClient.HttpClient;
-    const response = yield* client
-      .execute(make())
-      .pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
-      );
-    // SAFETY: the Worker answers the method's JSON result.
-    return (yield* response.json) as A;
-  }).pipe(Effect.orDie);
-
 /** The run ended: no live task, and the last message is the model's answer. */
 const finished = (current: SessionStatus) =>
   current.tasks.length === 0 &&
@@ -69,16 +51,8 @@ for (let trial = 1; trial <= trials; trial++) {
       const { url } = yield* stack;
       const name = `live-${variant}-${process.pid}-${trial}`;
       const started = yield* Clock.currentTimeMillis;
-      yield* request(() =>
-        HttpClientRequest.post(`${base(url)}/session/${name}/submit`).pipe(
-          HttpClientRequest.bodyText(TASK),
-        ),
-      );
-      const current = yield* request<SessionStatus>(() =>
-        HttpClientRequest.get(`${base(url)}/session/${name}`),
-      ).pipe(
-        Effect.repeat({ schedule: Schedule.spaced("2 seconds"), until: finished, times: 240 }),
-      );
+      yield* submit(url, name, TASK);
+      const current = yield* eventually(url, name, finished, { every: "2 seconds", times: 240 });
       const wallMs = (yield* Clock.currentTimeMillis) - started;
 
       const truth = expected();

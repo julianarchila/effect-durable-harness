@@ -103,27 +103,73 @@ export const layerSecret = (secret: Redacted.Redacted<string>): Layer.Layer<Brid
     }),
   );
 
-/** A request from a sandbox, as the host read it off HTTP. */
+/** The path parameters of a bridge request: `<PATH_PREFIX>/<taskId>/<key>`. */
+export const BridgeParams = Schema.Struct({ taskId: TaskId, key: Schema.String });
+
+/** The bridge's request headers: the token, as `Bearer <token>`. */
+export const BridgeHeaders = Schema.Struct({ authorization: Schema.String });
+
+/** What a tool call answers: the tool's value; `null` for an exit. */
+export const BridgeOk = Schema.Struct({ ok: Schema.Json });
+export type BridgeOk = typeof BridgeOk.Type;
+
+/** The token is missing or does not sign this call's task. */
+export class BridgeUnauthorized extends Schema.TaggedError<BridgeUnauthorized>()(
+  "BridgeUnauthorized",
+  { message: Schema.String },
+  { httpApiStatus: 401 },
+) {}
+
+/** The message does not fit its key, or the call refused it. */
+export class BridgeInvalid extends Schema.TaggedError<BridgeInvalid>()(
+  "BridgeInvalid",
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
+/** The call that started the process has ended: its signals are refused. */
+export class BridgeCallEnded extends Schema.TaggedError<BridgeCallEnded>()(
+  "BridgeCallEnded",
+  { message: Schema.String },
+  { httpApiStatus: 410 },
+) {}
+
+/** The tool ran and failed, or the process may not call it. */
+export class BridgeToolFailed extends Schema.TaggedError<BridgeToolFailed>()(
+  "BridgeToolFailed",
+  { message: Schema.String },
+  { httpApiStatus: 422 },
+) {}
+
+/** No reply in time: the process retries with the same key and gets the reply once it is there. */
+export class BridgeTimedOut extends Schema.TaggedError<BridgeTimedOut>()(
+  "BridgeTimedOut",
+  { message: Schema.String },
+  { httpApiStatus: 504 },
+) {}
+
+/** Every failure of `serve`, as an endpoint's `error` and an RPC boundary's `errors` list them. */
+export const errors = [
+  BridgeUnauthorized,
+  BridgeInvalid,
+  BridgeCallEnded,
+  BridgeToolFailed,
+  BridgeTimedOut,
+] as const;
+export type BridgeError = InstanceType<(typeof errors)[number]>;
+
+/** One request from a sandbox, as the host decoded it. */
 export interface BridgeRequest {
-  /** The path, from `PATH_PREFIX` on. */
-  readonly path: string;
-  /** The bearer token, if any. */
-  readonly token: string | undefined;
-  readonly body: unknown;
+  readonly taskId: TaskId;
+  readonly key: string;
+  /** The `authorization` header. */
+  readonly authorization: string;
+  readonly message: BridgeMessage;
 }
-
-/** The host's answer: an HTTP status and a JSON body. */
-export interface BridgeResponse {
-  readonly status: number;
-  readonly body: Schema.Json;
-}
-
-const decodeMessage = Schema.decodeUnknownOption(BridgeMessage);
-const decodeTaskId = Schema.decodeUnknownOption(TaskId);
 
 /**
  * Answers a sandbox's request: checks the token, signals the call, and for a tool call waits for its reply, at
- * most `timeout`. Mount it on the host's `fetch` under `PATH_PREFIX`.
+ * most `timeout`.
  */
 export const serve = Effect.fn("Bridge.serve")(function* (
   request: BridgeRequest,
@@ -131,31 +177,25 @@ export const serve = Effect.fn("Bridge.serve")(function* (
 ) {
   const harness = yield* Harness;
   const secret = yield* BridgeSecret;
-  const [taskPart, key, ...rest] = request.path.slice(PATH_PREFIX.length + 1).split("/");
-  const taskId = decodeTaskId(Number(taskPart));
-  if (Option.isNone(taskId) || key === undefined || key === "" || rest.length > 0) {
-    return reply(404, { error: "Not a bridge path" });
+  const { taskId, key, message } = request;
+  const token = request.authorization.startsWith("Bearer ") ? request.authorization.slice(7) : "";
+  if (!(yield* secret.verify(taskId, token))) {
+    return yield* new BridgeUnauthorized({ message: "Bad bridge token" });
   }
-  if (request.token === undefined || !(yield* secret.verify(taskId.value, request.token))) {
-    return reply(401, { error: "Bad bridge token" });
-  }
-  const message = decodeMessage(request.body);
-  if (Option.isNone(message)) return reply(400, { error: "Expected {_tag: Call|Exit}" });
-  if ((message.value._tag === "Exit") !== (key === EXIT_KEY)) {
-    return reply(400, { error: `Key ${key} does not match a ${message.value._tag}` });
+  if ((message._tag === "Exit") !== (key === EXIT_KEY)) {
+    return yield* new BridgeInvalid({ message: `Key ${key} does not match a ${message._tag}` });
   }
 
-  const delivered = yield* harness
-    .signal(taskId.value, BridgeSignal, key, message.value)
-    .pipe(Effect.orDie);
+  const delivered = yield* harness.signal(taskId, BridgeSignal, key, message).pipe(Effect.orDie);
   if (delivered === "closed" || delivered === "not_found") {
-    return reply(410, { error: "The call that started this process has ended" });
+    return yield* new BridgeCallEnded({ message: "The call that started this process has ended" });
   }
-  if (delivered === "invalid") return reply(400, { error: "Invalid bridge message" });
-  if (message.value._tag === "Exit") return reply(202, { ok: null });
+  if (delivered === "invalid")
+    return yield* new BridgeInvalid({ message: "Invalid bridge message" });
+  if (message._tag === "Exit") return { ok: null };
 
   // `delivered` or `duplicate` (a retry): either way the reply arrives in the run's document.
-  const answer = yield* Replies.changes(taskId.value).pipe(
+  const answer = yield* Replies.changes(taskId).pipe(
     Stream.map((doc) => Option.flatMap(doc, (value) => Option.fromUndefinedOr(value.replies[key]))),
     Stream.filter(Option.isSome),
     Stream.map((found) => found.value),
@@ -164,9 +204,9 @@ export const serve = Effect.fn("Bridge.serve")(function* (
     Effect.map(Option.flatten),
     Effect.orDie,
   );
-  if (Option.isNone(answer))
-    return reply(504, { error: "No reply: the call ended or took too long" });
-  return reply("error" in answer.value ? 422 : 200, answer.value);
+  if (Option.isNone(answer)) {
+    return yield* new BridgeTimedOut({ message: "No reply: the call ended or took too long" });
+  }
+  if ("error" in answer.value) return yield* new BridgeToolFailed({ message: answer.value.error });
+  return answer.value;
 });
-
-const reply = (status: number, body: Schema.Json): BridgeResponse => ({ status, body });

@@ -125,7 +125,7 @@ def call(tool, args):
                 time.sleep(min(2 ** attempt, 30))
                 continue
             try:
-                raise ToolError(json.loads(payload).get("error", payload))
+                raise ToolError(json.loads(payload).get("message", payload))
             except ValueError:
                 raise ToolError(payload)
         except urllib.error.URLError:

@@ -11,7 +11,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Data from "effect/Data";
-import { EXIT_KEY, type BridgeRequest, type BridgeResponse } from "./Bridge.ts";
+import {
+  BridgeTimedOut,
+  EXIT_KEY,
+  type BridgeError,
+  type BridgeMessage,
+  type BridgeOk,
+  type BridgeRequest,
+} from "./Bridge.ts";
+import { TaskId } from "@effect-durable-harness/core/Ids";
 import {
   SandboxError,
   SandboxProvider,
@@ -20,9 +28,9 @@ import {
   type SandboxRef,
 } from "./Sandbox.ts";
 
-/** A bridge call from a process failed: the tool's error, or a refusal. */
+/** A bridge call from a process failed: the tool's error, or the bridge's refusal (`reason`). */
 export class ToolCallFailed extends Data.TaggedError("ToolCallFailed")<{
-  readonly status: number;
+  readonly reason: BridgeError["_tag"];
   readonly message: string;
 }> {}
 
@@ -41,7 +49,7 @@ export interface ProcessContext {
 /** Runs a command; its success is the exit code. */
 export type Interpreter = (context: ProcessContext) => Effect.Effect<number>;
 
-type Serve = (request: BridgeRequest) => Effect.Effect<BridgeResponse>;
+type Serve = (request: BridgeRequest) => Effect.Effect<BridgeOk, BridgeError>;
 
 interface RunState {
   status: ProcessStatus;
@@ -77,21 +85,20 @@ export const make = (
     const spawned = new Map<string, number>();
     let serve: Serve | undefined;
 
-    /** Sends to the bridge, waiting out a host that is down or busy; at most 10 s. */
-    const send = (path: string, token: string, body: Schema.Json) =>
+    /** Sends to the bridge, waiting out a host that is down or timed out; at most 10 s. */
+    const send = (taskId: TaskId, key: string, token: string, message: BridgeMessage) =>
       Effect.gen(function* () {
         for (let attempt = 0; attempt < 500; attempt++) {
           if (serve !== undefined) {
-            const response = yield* serve({ path, token, body });
-            if (response.status !== 503 && response.status !== 504) return response;
+            const sent = yield* Effect.result(
+              serve({ taskId, key, authorization: `Bearer ${token}`, message }),
+            );
+            if (sent._tag === "Success") return sent.success;
+            if (sent.failure._tag !== "BridgeTimedOut") return yield* Effect.fail(sent.failure);
           }
           yield* Effect.sleep("20 millis");
         }
-        const timedOut: BridgeResponse = {
-          status: 504,
-          body: { error: "The harness did not answer" },
-        };
-        return timedOut;
+        return yield* new BridgeTimedOut({ message: "The harness did not answer" });
       });
 
     const startProcess = (
@@ -105,7 +112,8 @@ export const make = (
         state.runs.set(id, run);
         spawned.set(id, (spawned.get(id) ?? 0) + 1);
         let seq = 0;
-        const base = (env["HARNESS_BRIDGE"] ?? "").slice(BRIDGE_URL.length);
+        // `HARNESS_BRIDGE` ends in the call's task id, as the bridge's path does.
+        const taskId = TaskId.make(Number((env["HARNESS_BRIDGE"] ?? "").split("/").at(-1)));
         const token = env["HARNESS_TOKEN"] ?? "";
         const context: ProcessContext = {
           command,
@@ -113,26 +121,18 @@ export const make = (
           readFile: (path) => Option.fromUndefinedOr(state.files.get(path)),
           print: (text) => Effect.sync(() => void (run.output += text)),
           callTool: (tool, args) =>
-            Effect.gen(function* () {
-              const response = yield* send(`${base}/c${++seq}`, token, {
-                _tag: "Call",
-                tool,
-                args,
-              });
-              if (response.status === 200) {
-                // SAFETY: the bridge answers 200 with `{ ok }` only.
-                return (response.body as { readonly ok: Schema.Json }).ok;
-              }
-              // SAFETY: the bridge's other answers are `{ error }`.
-              const message = (response.body as { readonly error?: string }).error ?? "failed";
-              return yield* new ToolCallFailed({ status: response.status, message });
-            }),
+            send(taskId, `c${++seq}`, token, { _tag: "Call", tool, args }).pipe(
+              Effect.map((reply) => reply.ok),
+              Effect.mapError(
+                (error) => new ToolCallFailed({ reason: error._tag, message: error.message }),
+              ),
+            ),
         };
         run.fiber = yield* interpreter(context).pipe(
           Effect.flatMap((exitCode) =>
             Effect.gen(function* () {
               run.status = { _tag: "Exited", exitCode };
-              yield* send(`${base}/${EXIT_KEY}`, token, { _tag: "Exit", exitCode });
+              yield* Effect.ignore(send(taskId, EXIT_KEY, token, { _tag: "Exit", exitCode }));
             }),
           ),
           Effect.asVoid,

@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import type { SessionStatus, TranscriptEntry } from "./protocol.ts";
 import { defaultAgent, ModelsLive, Notes, ExampleHarness, variantConfig } from "./agent.ts";
 import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 
@@ -24,42 +25,15 @@ export class Box extends Cloudflare.Container<Box>()("Box", {
   context: `${import.meta.dirname}/../container`,
 }) {}
 
-export interface SessionStatus {
-  /** Each tool result's text, oldest first. */
-  readonly results: ReadonlyArray<{
-    readonly text: string;
-    readonly isError: boolean;
-    readonly details: Schema.Json;
-  }>;
-  readonly notes: ReadonlyArray<{ readonly key: string; readonly text: string }>;
-  readonly tasks: ReadonlyArray<{ readonly kind: string; readonly state: string }>;
-  /** Every model message, oldest first: what the model said, the calls it made and what they cost. */
-  readonly transcript: ReadonlyArray<TranscriptEntry>;
-}
-
-export interface TranscriptEntry {
-  readonly role: string;
-  readonly text: string;
-  readonly toolCalls?:
-    | ReadonlyArray<{ readonly name: string; readonly arguments: Schema.Json }>
-    | undefined;
-  readonly isError?: boolean | undefined;
-  readonly usage?:
-    | { readonly input: number; readonly output: number; readonly cost: number }
-    | undefined;
-}
-
 export interface SandboxSessionMethods {
   readonly submit: (
     text: string,
   ) => Effect.Effect<{ readonly submissionId: number }, Host.AgentError>;
   readonly status: () => Effect.Effect<SessionStatus, Host.AgentError>;
-  /** A request from the container, as the Worker read it off HTTP. */
+  /** A request from the container, as the Worker decoded it. */
   readonly bridge: (
-    path: string,
-    token: string | null,
-    body: Schema.Json,
-  ) => Effect.Effect<Bridge.BridgeResponse>;
+    request: Bridge.BridgeRequest,
+  ) => Effect.Effect<Bridge.BridgeOk, Bridge.BridgeError>;
   /** Resets the object, as an eviction does. */
   readonly crash: () => Effect.Effect<void>;
 }
@@ -67,7 +41,7 @@ export interface SandboxSessionMethods {
 export class SandboxSession extends Cloudflare.DurableObject<
   SandboxSession,
   SandboxSessionMethods
->()("SandboxSession", { errors: Host.errors }) {}
+>()("SandboxSession", { errors: [...Host.errors, ...Bridge.errors] }) {}
 
 export const SandboxSessionLive = SandboxSession.make(
   Effect.gen(function* () {
@@ -162,12 +136,11 @@ export const SandboxSessionLive = SandboxSession.make(
               })),
             };
           }),
-        bridge: (path, token, body) =>
-          Bridge.serve({ path, token: token ?? undefined, body }).pipe(
+        bridge: (request) =>
+          Bridge.serve(request).pipe(
             Effect.provideService(Harness, host.harness),
             Effect.provideService(Session, host.session),
             Effect.provideService(Bridge.BridgeSecret, bridgeSecret),
-            Effect.orDie,
           ),
         crash: () => host.abort("example: crash"),
       });

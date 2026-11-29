@@ -1,0 +1,86 @@
+name: Check
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  static:
+    name: Static
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/setup
+      - name: Format
+        run: bun run fmt:check
+      - name: Lint
+        run: bun run lint
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Build
+        run: bun run build
+
+  # `bun run test`, split so the slow suites run in parallel. The last entry
+  # excludes the others, so a new workspace package is tested by default.
+  test-matrix:
+    name: Test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core
+            filter: --filter='@effect-durable-harness/core'
+          - name: host
+            filter: --filter='@effect-durable-harness/host'
+          - name: cloudflare
+            filter: --filter='@effect-durable-harness/cloudflare'
+          - name: examples
+            filter: --filter='@effect-durable-harness/example-*'
+          - name: rest
+            filter: >-
+              --filter='*'
+              --filter='!@effect-durable-harness/core'
+              --filter='!@effect-durable-harness/host'
+              --filter='!@effect-durable-harness/cloudflare'
+              --filter='!@effect-durable-harness/example-*'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/setup
+      - name: Test
+        run: bun run ${{ matrix.filter }} test
+
+  # The single required status check: passes only if every job above passed.
+  check:
+    name: Check
+    needs: [static, test-matrix]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Check jobs
+        if: needs.static.result != 'success' || needs.test-matrix.result != 'success'
+        run: |
+          echo "static: ${{ needs.static.result }}"
+          echo "test: ${{ needs.test-matrix.result }}"
+          exit 1

@@ -54,6 +54,18 @@
     "anti-slop/no-unsafe-dictionary-type": "error",
     "anti-slop/no-widen-then-assert": "error",
     "anti-slop/require-safety-comment-for-type-assertion": "error",
+    "eslint/no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "regex": "^(effect|@effect/(platform-bun|platform-node|sql-sqlite-do|sql-sqlite-node))$",
+            "importNamePattern": "^[A-Z]",
+            "message": "Import Effect modules as namespaces from their own path, as in `import * as Effect from \"effect/Effect\"`."
+          }
+        ]
+      }
+    ],
     "eslint/no-await-in-loop": "off",
     "eslint/no-shadow": "off"
   },

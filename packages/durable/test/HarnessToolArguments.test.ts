@@ -133,10 +133,13 @@ describeEachBackend("tool argument coercion", (backend) => {
             description: "probe",
             parameters,
             execute: (args) =>
-              Effect.sync(() => {
-                seen.push(Schema.encodeSync(Schema.toCodecJson(parameters))(args));
-                return {};
-              }),
+              Schema.encodeEffect(Schema.toCodecJson(parameters))(args).pipe(
+                Effect.orDie,
+                Effect.map((encoded) => {
+                  seen.push(encoded);
+                  return {};
+                }),
+              ),
           });
           const entries = yield* runCalls(
             setup,

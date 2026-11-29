@@ -25,7 +25,6 @@
   "devDependencies": {
     "@alchemy.run/test": "catalog:",
     "@cloudflare/workers-types": "catalog:",
-    "@effect/language-service": "catalog:",
     "@types/bun": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

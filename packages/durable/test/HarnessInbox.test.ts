@@ -925,7 +925,10 @@ describeEachBackend("inbox", (backend) => {
           boundary.every((op) => op[0] === "p" && Array.isArray(op[4]) && op[4].length === 0),
         );
         assert.deepInclude(boundary, ["p", ["items"], 4, 1, []]);
-        assert.notInclude(Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(boundary), "f2");
+        assert.notInclude(
+          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(boundary),
+          "f2",
+        );
         yield* settle(f2);
         yield* harness.close;
       }),

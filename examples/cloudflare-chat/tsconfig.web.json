@@ -13,8 +13,7 @@
         "name": "@effect/language-service",
         "namespaceImportPackages": ["effect"],
         "diagnosticSeverity": {
-          "importFromBarrel": "error",
-          "preferSchemaOverJson": "error",
+          "globalJsonInEffect": "error",
           "globalDate": "off",
           "globalTimers": "off",
           "globalRandom": "off",

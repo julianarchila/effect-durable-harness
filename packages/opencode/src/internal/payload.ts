@@ -12,6 +12,10 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+// workerd, Node and Bun all provide the Encoding API. This package loads no runtime's types, so it declares the part
+// it uses.
+declare const TextDecoder: new () => { decode(input: Uint8Array): string };
+
 const JsonText = Schema.fromJsonString(Schema.Json);
 const decoder = new TextDecoder();
 
@@ -27,6 +31,6 @@ export const payloadMiddleware =
       const decoded = Schema.decodeUnknownOption(JsonText)(decoder.decode(body.body));
       if (Option.isNone(decoded)) return yield* handler(request);
       const payload = yield* onPayload(decoded.value);
-      const text = Schema.encodeSync(JsonText)(payload);
+      const text = yield* Schema.encodeEffect(JsonText)(payload).pipe(Effect.orDie);
       return yield* handler(HttpClientRequest.bodyText(request, text, body.contentType));
     });

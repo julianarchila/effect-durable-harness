@@ -57,7 +57,6 @@
     "@alchemy.run/rivet": "catalog:",
     "@alchemy.run/test": "catalog:",
     "@effect-durable-harness/delta": "workspace:*",
-    "@effect/language-service": "catalog:",
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/bun": "catalog:",

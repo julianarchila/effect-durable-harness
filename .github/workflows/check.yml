@@ -54,7 +54,6 @@ jobs:
             filter: --filter='@effect-durable-harness/cloudflare'
           - name: rest
             filter: >-
-              --filter='*'
               --filter='!@effect-durable-harness/core'
               --filter='!@effect-durable-harness/host'
               --filter='!@effect-durable-harness/cloudflare'

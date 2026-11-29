@@ -1,7 +1,9 @@
 {
   "name": "@effect-durable-harness/host",
   "version": "0.1.0",
-  "description": "The engine-neutral Durable Object host of @effect-durable-harness/core: the agent inside an Alchemy object, its alarm policy, session socket, views and agent RPC, and the browser clients. Bound to an engine by @effect-durable-harness/cloudflare or @effect-durable-harness/rivet.",
+  "description": "The engine-neutral Durable Object host of @effect-durable-harness/core: the agent inside an Alchemy object, its alarm policy, session socket, views and agent RPC, and the browser clients. Bound to Cloudflare by @effect-durable-harness/cloudflare.",
+  "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
+  "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -69,8 +71,8 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "alchemy": "2.0.0-beta.87",
-    "effect": "^4.1.0",
+    "alchemy": "^2.0.0-beta.87",
+    "effect": "^4.1.4",
     "react": "^19.0.0"
   },
   "peerDependenciesMeta": {

@@ -11,19 +11,10 @@ import { $ } from "bun";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { packages } from "./packages.ts";
 
 const root = resolve(import.meta.dir, "..");
 const packs = join(root, ".packs");
-
-// Dependency order; the file name drops the scope so `file:` paths stay short.
-const packages = [
-  { directory: "packages/delta", file: "effect-durable-harness-delta.tgz" },
-  { directory: "packages/durable", file: "effect-durable-harness-core.tgz" },
-  { directory: "packages/opencode", file: "effect-durable-harness-opencode.tgz" },
-  { directory: "packages/host", file: "effect-durable-harness-host.tgz" },
-  { directory: "packages/cloudflare", file: "effect-durable-harness-cloudflare.tgz" },
-  { directory: "packages/rivet", file: "effect-durable-harness-rivet.tgz" },
-] as const;
 
 await rm(packs, { recursive: true, force: true });
 await $`mkdir -p ${packs}`;

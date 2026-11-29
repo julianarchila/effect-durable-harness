@@ -1,6 +1,7 @@
 {
   "name": "@effect-durable-harness/rivet",
   "version": "0.1.0",
+  "private": true,
   "description": "Rivet Durable Object host of @effect-durable-harness/core: @effect-durable-harness/host bound to Rivet.DurableObjectState, through Alchemy. Experimental.",
   "license": "MIT",
   "repository": {

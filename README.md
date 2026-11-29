@@ -20,7 +20,7 @@ The harness core is heavily inspired by [`@earendil-works/pi-durable`](https://g
 | `@effect-durable-harness/delta`      | Immutable JSON revisions and op batches, used by documents.                                |
 | `@effect-durable-harness/host`       | The engine-neutral Durable Object host, and the browser client (`SessionClient`, `react`). |
 | `@effect-durable-harness/cloudflare` | The host bound to Cloudflare Durable Objects.                                              |
-| `@effect-durable-harness/rivet`      | The host bound to Rivet actors. Experimental.                                              |
+| `@effect-durable-harness/rivet`      | The host bound to Rivet actors. Experimental, and not published to npm.                    |
 | `@effect-durable-harness/opencode`   | The `Models` service on `@opencode/ai`.                                                    |
 
 ## Example

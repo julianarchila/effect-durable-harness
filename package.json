@@ -45,6 +45,8 @@
     "prepare": "effect-tsgo patch",
     "build": "tsc -b tsconfig.build.json",
     "pack:local": "bun scripts/pack-local.ts",
+    "release": "bun scripts/release.ts",
+    "check:packs": "bun scripts/check-packs.ts",
     "typecheck": "bun run --filter='*' typecheck",
     "test": "bun run --filter='*' test",
     "lint": "bun --bun oxlint --report-unused-disable-directives --ignore-pattern '.repos/**' --ignore-pattern '.alchemy/**' --ignore-pattern '**/dist/**'",
@@ -56,6 +58,7 @@
     "clean": "rm -rf node_modules packages/*/node_modules examples/*/node_modules packages/*/dist packages/*/*.tsbuildinfo .packs examples/*/dist"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.1.0",
     "@effect/tsgo": "catalog:",
     "@oxlint/plugins": "1.81.0",
     "@types/bun": "catalog:",

@@ -2,7 +2,7 @@
   "name": "@effect-durable-harness/sandbox-cloudflare",
   "version": "0.0.0",
   "private": true,
-  "description": "@effect-durable-harness/sandbox on Cloudflare Containers, through Alchemy. Experimental.",
+  "description": "@effect-durable-harness/sandbox on Cloudflare Containers, through Alchemy.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

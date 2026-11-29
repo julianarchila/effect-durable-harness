@@ -2,7 +2,7 @@
   "name": "@effect-durable-harness/sandbox",
   "version": "0.0.0",
   "private": true,
-  "description": "Sandboxes for @effect-durable-harness/core: durable commands and programs that call the harness's tools. Experimental.",
+  "description": "Sandboxes for @effect-durable-harness/core: durable commands and programs that call the harness's tools.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

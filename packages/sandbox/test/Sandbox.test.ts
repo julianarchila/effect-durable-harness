@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as AgentTool from "@effect-durable-harness/core/AgentTool";
+import * as Extension from "@effect-durable-harness/core/Extension";
 import type { TaskId } from "@effect-durable-harness/core/Ids";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -7,7 +8,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Bridge from "../src/Bridge.ts";
 import * as Memory from "../src/Memory.ts";
-import * as ProgramTools from "../src/ProgramTools.ts";
 import { SandboxDoc } from "../src/Sandbox.ts";
 import * as Tools from "../src/Tools.ts";
 import {
@@ -69,8 +69,6 @@ const Hidden = AgentTool.make("hidden", {
   callers: ["tools"],
   execute: () => Effect.sync(() => (count("hidden"), AgentTool.text("secret"))),
 });
-
-const programTools = ProgramTools.tools([GetReadings, SaveNote]);
 
 /** Programs by the code the model sends: what the sandbox runs for it. */
 const programs = (gate: Deferred.Deferred<void>) =>
@@ -134,16 +132,12 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
     runs = {};
     const gate = yield* Deferred.make<void>();
     const sandboxes = yield* Memory.make(interpreter(gate));
-    const tuning = { checkAfterMs: options.checkAfterMs ?? 60_000 };
-    const extension = Tools.extension({
-      tools: [
-        Tools.bash(tuning),
-        Tools.codeMode({ ...tuning, tools: programTools }),
-        GetReadings,
-        SaveNote,
-        Hidden,
-      ],
+    const sandbox = Tools.extension({
+      tools: [GetReadings, SaveNote],
+      codeMode: true,
+      checkAfter: options.checkAfterMs ?? 60_000,
     });
+    const hidden = Extension.make("hidden", { tools: [Hidden] });
     const model = scriptedModel({
       bash: { tool: "bash", args: { command: "echo hello" } },
       fail: { tool: "bash", args: { command: "exit 3" } },
@@ -154,7 +148,7 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
     });
     const store = yield* storage;
     const openHarness = Effect.gen(function* () {
-      const opened = yield* open(store, model, [extension], sandboxes.layer);
+      const opened = yield* open(store, model, [sandbox, hidden], sandboxes.layer);
       sandboxes.connect(opened.serve);
       return opened;
     });

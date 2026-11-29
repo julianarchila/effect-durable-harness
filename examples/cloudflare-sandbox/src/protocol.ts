@@ -1,9 +1,8 @@
 /**
- * The example's HTTP API: what clients call (`sessions`) and what containers call (`bridge`). The Worker serves
- * it (`Api.ts`) and the tests call it with `HttpApiClient`.
+ * The example's HTTP API: what clients call (`sessions`) and what containers call (the adapter's `BridgeRoutes`).
+ * The Worker serves it (`Api.ts`) and the tests call it with `HttpApiClient`.
  */
-import { TaskId } from "@effect-durable-harness/core/Ids";
-import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
+import { BridgeRoutes } from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -28,7 +27,10 @@ export const SessionStatus = Schema.Struct({
   results: Schema.Array(
     Schema.Struct({ text: Schema.String, isError: Schema.Boolean, details: Schema.Json }),
   ),
-  notes: Schema.Array(Schema.Struct({ key: Schema.String, text: Schema.String })),
+  /** What `save_report` filed. */
+  reports: Schema.Array(
+    Schema.Struct({ id: Schema.String, title: Schema.String, body: Schema.String }),
+  ),
   tasks: Schema.Array(Schema.Struct({ kind: Schema.String, state: Schema.String })),
   /** Every model message, oldest first: what the model said, the calls it made and what they cost. */
   transcript: Schema.Array(TranscriptEntry),
@@ -56,16 +58,5 @@ export class Sessions extends HttpApiGroup.make("sessions")
       params: SessionParams,
     }),
   ) {}
-
-/** A container's request, routed to the object that owns it by the object id in the path. */
-export class BridgeRoutes extends HttpApiGroup.make("bridge").add(
-  HttpApiEndpoint.post("call", "/s/:objectId/__harness/bridge/:taskId/:key", {
-    params: { objectId: Schema.String, taskId: TaskId, key: Schema.String },
-    headers: Bridge.BridgeHeaders,
-    payload: Bridge.BridgeMessage,
-    success: Bridge.BridgeOk,
-    error: Bridge.errors,
-  }),
-) {}
 
 export class ExampleApi extends HttpApi.make("SandboxExample").add(Sessions).add(BridgeRoutes) {}

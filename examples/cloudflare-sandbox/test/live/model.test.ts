@@ -7,7 +7,7 @@ import * as Test from "@alchemy.run/test/Vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { expect } from "vitest";
-import { expected } from "../../src/agent.ts";
+import { expected } from "../../src/sensors.ts";
 import type { SessionStatus } from "../../src/protocol.ts";
 import { eventually, submit } from "../support.ts";
 
@@ -18,7 +18,6 @@ import { eventually, submit } from "../support.ts";
  */
 const apiKey = process.env["GOOGLE_GENERATIVE_AI_API_KEY"];
 process.env["SANDBOX_MODEL"] = "gemini";
-const variant = (process.env["SANDBOX_TOOLS"] ??= "code-mode");
 process.env["SANDBOX_BRIDGE_SECRET"] ??= "example-live-secret";
 const out = process.env["SANDBOX_LIVE_OUT"] ?? "/tmp/sandbox-live";
 const trials = Number(process.env["SANDBOX_LIVE_TRIALS"] ?? "3");
@@ -49,7 +48,7 @@ for (let trial = 1; trial <= trials; trial++) {
     `trial ${trial}: the model writes a program that reads every sensor and files one report`,
     Effect.gen(function* () {
       const { url } = yield* stack;
-      const name = `live-${variant}-${process.pid}-${trial}`;
+      const name = `live-${process.pid}-${trial}`;
       const started = yield* Clock.currentTimeMillis;
       yield* submit(url, name, TASK);
       const current = yield* eventually(url, name, finished, { every: "2 seconds", times: 240 });
@@ -58,12 +57,12 @@ for (let trial = 1; trial <= trials; trial++) {
       const truth = expected();
       const assistant = current.transcript.filter((entry) => entry.role === "assistant");
       const calls = assistant.flatMap((entry) => entry.toolCalls ?? []);
-      const report = current.notes.map((note) => note.text).join("\n---\n");
+      const report = current.reports
+        .map((filed) => `${filed.title}\n${filed.body}`)
+        .join("\n---\n");
       const summary = {
         trial,
         model: "gemini-4-hydrogen",
-        variant,
-        listedTools: calls.some((call) => JSON.stringify(call.arguments).includes("--list")),
         wallMs,
         modelTurns: assistant.length,
         toolCalls: calls.map((call) => call.name),
@@ -72,7 +71,7 @@ for (let trial = 1; trial <= trials; trial++) {
           details: result.details,
           output: result.text.slice(0, 2000),
         })),
-        reports: current.notes.length,
+        reports: current.reports.length,
         hottestExpected: truth.hottest,
         hottestInReport: report.includes(truth.hottest),
         hottestInAnswer: (assistant.at(-1)?.text ?? "").includes(truth.hottest),
@@ -99,7 +98,7 @@ for (let trial = 1; trial <= trials; trial++) {
         writeFileSync(`${out}/trial-${trial}.json`, `${JSON.stringify(summary, null, 2)}\n`);
       });
 
-      expect(current.notes.length).toBe(1);
+      expect(current.reports.length).toBe(1);
       expect(summary.hottestInReport).toBe(true);
       expect(summary.hottestInAnswer).toBe(true);
     }),

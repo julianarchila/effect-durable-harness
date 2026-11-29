@@ -1,16 +1,15 @@
 /**
  * The example's Worker: serves `ExampleApi`. Bridge requests reach it only from containers, through their object's
- * interception (host `harness.internal`), and go to that object.
+ * interception, and `CloudflareSandbox.forward` hands each to that object.
  */
 import { compatibility } from "@effect-durable-harness/cloudflare";
-import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
+import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
-import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ExampleApi } from "./protocol.ts";
@@ -49,21 +48,8 @@ export default class Api extends Cloudflare.Worker<Api>()(
         ),
     );
 
-    const BridgeLive = HttpApiBuilder.group(ExampleApi, "bridge", (handlers) =>
-      handlers.handle("call", ({ params, headers, payload }) =>
-        Effect.gen(function* () {
-          const request = yield* HttpServerRequest;
-          if (request.headers["host"] !== "harness.internal") {
-            return yield* new Bridge.BridgeUnauthorized({ message: "Not from a container" });
-          }
-          return yield* sessions.get(sessions.idFromString(params.objectId)).bridge({
-            taskId: params.taskId,
-            key: params.key,
-            authorization: headers.authorization,
-            message: payload,
-          });
-        }),
-      ),
+    const BridgeLive = HttpApiBuilder.group(ExampleApi, "sandboxBridge", (handlers) =>
+      handlers.handle("call", CloudflareSandbox.forward(sessions)),
     );
 
     return {

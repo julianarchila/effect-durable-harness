@@ -3,12 +3,15 @@
  * instance, so every conversation of the Session shares it: a sandbox here is per Session, not per conversation.
  *
  * The container has no internet. Its requests to `http://<bridgeHost>` are intercepted and sent to this Worker's
- * default entrypoint, which hands them to the object (`Bridge.serve`): the bridge needs no public endpoint.
+ * default entrypoint, which serves `BridgeRoutes` with `forward`: it hands each request to the object that owns the
+ * container, whose `bridge` method answers it (`Bridge.serve`). The bridge needs no public endpoint.
  *
  * A run is a process group started with `setsid`, outside the `exec` that launched it, so it outlives the call and
  * the object's eviction; its command, output, pid and exit code live in `/tmp/harness/runs/<id>`.
  */
 import * as Host from "@effect-durable-harness/cloudflare/Host";
+import { TaskId } from "@effect-durable-harness/core/Ids";
+import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
 import {
   SandboxError,
   SandboxProvider,
@@ -19,16 +22,70 @@ import {
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type { ContainerClient } from "@alchemy.run/cloudflare/Containers";
 import * as Effect from "effect/Effect";
+import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
+import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
+import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 
 export interface CloudflareSandboxOptions {
+  /** Signs the bridge tokens: the Worker's secret, read in the object's isolate phase so Alchemy binds it. */
+  readonly secret: Redacted.Redacted<string>;
   /** The host the container's bridge requests go to; intercepted. Default `harness.internal`. */
   readonly bridgeHost?: string | undefined;
 }
 
+const DEFAULT_HOST = "harness.internal";
+
 /** The path prefix, under the bridge host, the Worker routes to an object: `/s/<object id>`. */
 export const objectPath = (id: string) => `/s/${id}`;
+
+/** The containers' requests, for the Worker's API: routed to the object that owns the container by its id. */
+export class BridgeRoutes extends HttpApiGroup.make("sandboxBridge").add(
+  HttpApiEndpoint.post("call", "/s/:objectId/__harness/bridge/:taskId/:key", {
+    params: { objectId: Schema.String, taskId: TaskId, key: Schema.String },
+    headers: Bridge.BridgeHeaders,
+    payload: Bridge.BridgeMessage,
+    success: Bridge.BridgeOk,
+    error: Bridge.errors,
+  }),
+) {}
+
+/** The objects that own sandboxes, as the Worker binds their namespace: each answers `bridge`. */
+export interface BridgeObjects<Id, E> {
+  readonly idFromString: (id: string) => Id;
+  readonly get: (id: Id) => {
+    readonly bridge: (
+      request: Bridge.BridgeRequest,
+    ) => Effect.Effect<Bridge.BridgeOk, Bridge.BridgeError | E>;
+  };
+}
+
+/**
+ * The handler of `BridgeRoutes`' `call`: hands the request to its object. Only an intercepted request carries the
+ * bridge host; any other is refused.
+ */
+export const forward =
+  <Id, E>(objects: BridgeObjects<Id, E>, options: { readonly bridgeHost?: string } = {}) =>
+  (request: {
+    readonly params: { readonly objectId: string; readonly taskId: TaskId; readonly key: string };
+    readonly headers: { readonly authorization: string };
+    readonly payload: Bridge.BridgeMessage;
+  }) =>
+    Effect.gen(function* () {
+      const http = yield* HttpServerRequest;
+      if (http.headers["host"] !== (options.bridgeHost ?? DEFAULT_HOST)) {
+        return yield* new Bridge.BridgeUnauthorized({ message: "Not from a container" });
+      }
+      return yield* objects.get(objects.idFromString(request.params.objectId)).bridge({
+        taskId: request.params.taskId,
+        key: request.params.key,
+        authorization: request.headers.authorization,
+        message: request.payload,
+      });
+    });
 
 const RUNS = "/tmp/harness/runs";
 
@@ -95,18 +152,22 @@ const failed = (message: string) => (cause: unknown) =>
   new SandboxError({ message: `${message}: ${String(cause)}`, cause });
 
 /**
- * The provider over `container`, the object's `yield* Box` from its isolate phase. Built per instance: it needs
- * the object's state for its id and its Worker's entrypoint.
+ * The provider over `container`, the object's `yield* Box` from its isolate phase, and the bridge's secret. Built
+ * per instance: it needs the object's state for its id and its Worker's entrypoint. Merge it into the agent's
+ * layer (`Layer.provideMerge`) so the object's `bridge` method finds both in `host.context`.
  */
 export const layer = (
   container: ContainerClient,
-  options: CloudflareSandboxOptions = {},
-): Layer.Layer<SandboxProvider, never, Cloudflare.DurableObjectState> =>
+  options: CloudflareSandboxOptions,
+): Layer.Layer<SandboxProvider | Bridge.BridgeSecret, never, Cloudflare.DurableObjectState> =>
+  Layer.merge(provider(container, options), Bridge.layerSecret(options.secret));
+
+const provider = (container: ContainerClient, options: CloudflareSandboxOptions) =>
   Layer.effect(
     SandboxProvider,
     Effect.gen(function* () {
       const state = yield* Cloudflare.DurableObjectState;
-      const bridgeHost = options.bridgeHost ?? "harness.internal";
+      const bridgeHost = options.bridgeHost ?? DEFAULT_HOST;
       const ref: SandboxRef = { provider: "cloudflare.container", id: state.id.toString() };
 
       /** Starts the container unless it runs, and routes its bridge requests here. Idempotent. */

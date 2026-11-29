@@ -301,6 +301,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@effect-durable-harness/cloudflare": "workspace:*",
+        "@effect-durable-harness/core": "workspace:*",
         "@effect-durable-harness/sandbox": "workspace:*",
       },
       "devDependencies": {

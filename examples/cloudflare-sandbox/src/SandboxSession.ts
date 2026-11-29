@@ -1,23 +1,18 @@
 /**
  * One Session with a sandbox: a Durable Object that owns a container (`Box`) and hosts the agent. Its `bridge`
- * method answers the container's intercepted requests, routed here by the Worker.
+ * method answers the container's requests, which the Worker forwards here.
  */
 import * as Host from "@effect-durable-harness/cloudflare/Host";
-import { ToolResultEntry } from "@effect-durable-harness/core/Entry";
-import { Harness } from "@effect-durable-harness/core/Harness";
-import { Session } from "@effect-durable-harness/core/Session";
 import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
+import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
-import type * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import type { SessionStatus, TranscriptEntry } from "./protocol.ts";
-import { defaultAgent, ModelsLive, Notes, ExampleHarness, variantConfig } from "./agent.ts";
-import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
+import { ExampleHarness, defaultAgent } from "./agent.ts";
+import { ModelsLive } from "./model.ts";
+import type { SessionStatus } from "./protocol.ts";
+import { statusOf } from "./status.ts";
 
 /** The sandbox image: Python and a shell, started with no internet. */
 export class Box extends Cloudflare.Container<Box>()("Box", {
@@ -29,7 +24,7 @@ export interface SandboxSessionMethods {
   readonly submit: (
     text: string,
   ) => Effect.Effect<{ readonly submissionId: number }, Host.AgentError>;
-  readonly status: () => Effect.Effect<SessionStatus, Host.AgentError>;
+  readonly status: () => Effect.Effect<SessionStatus>;
   /** A request from the container, as the Worker decoded it. */
   readonly bridge: (
     request: Bridge.BridgeRequest,
@@ -48,14 +43,10 @@ export const SandboxSessionLive = SandboxSession.make(
     // Isolate phase: bound here, so Alchemy attaches the container and the secret to the class and the Worker.
     const box = yield* Box;
     const secret = yield* Config.Redacted("SANDBOX_BRIDGE_SECRET").pipe(Effect.orDie);
-    const variant = yield* variantConfig.pipe(Effect.orDie);
-    const SecretLive = Bridge.layerSecret(secret);
     const agent = yield* Host.agent(
-      ExampleHarness.layer({
-        defaults: {
-          agent: defaultAgent(variant),
-        },
-      }).pipe(Layer.provide(CloudflareSandbox.layer(box)), Layer.provideMerge(SecretLive)),
+      ExampleHarness.layer({ defaults: { agent: defaultAgent } }).pipe(
+        Layer.provideMerge(CloudflareSandbox.layer(box, { secret })),
+      ),
       { storage: { keepAliveMs: 5_000 } },
     );
 
@@ -64,84 +55,15 @@ export const SandboxSessionLive = SandboxSession.make(
       const host = yield* agent.start;
       const root = yield* host.harness.ensureRoot().pipe(Effect.orDie);
       const rpc = Host.agentRpc(host.harness);
-      const bridgeSecret = yield* Effect.provide(Effect.service(Bridge.BridgeSecret), SecretLive);
 
       return host.methods<SandboxSessionMethods>({
         submit: (text) =>
           Effect.map(
             rpc.submit(root.id, { type: "input", content: text, whenBusy: "followUp" }),
-            (submission) => ({
-              submissionId: submission.id,
-            }),
+            (submission) => ({ submissionId: submission.id }),
           ),
-        status: () =>
-          Effect.gen(function* () {
-            const entries = yield* Stream.runCollect(root.entries({ order: "ascending" })).pipe(
-              Effect.orDie,
-            );
-            const inspection = yield* host.harness.inspect.pipe(Effect.orDie);
-            const notes = yield* host.session.snapshot(Notes).pipe(Effect.orDie);
-            return {
-              results: Array.from(entries).flatMap((entry) => {
-                const message = entry.model?.[0];
-                if (!ToolResultEntry.is(entry) || message?.role !== "toolResult") return [];
-                const text = Predicate.isString(message.content)
-                  ? message.content
-                  : message.content
-                      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-                      .join("\n");
-                return [
-                  {
-                    text,
-                    isError: message.isError,
-                    // SAFETY: a stored result's details are JSON.
-                    details: (message.details ?? null) as Schema.Json,
-                  },
-                ];
-              }),
-              notes: Option.match(notes, { onNone: () => [], onSome: (doc) => doc.notes }),
-              transcript: Array.from(entries).flatMap((entry) =>
-                (entry.model ?? []).flatMap((message): Array<TranscriptEntry> => {
-                  if (message.role === "system") return [];
-                  const parts = Predicate.isString(message.content) ? [] : message.content;
-                  const text = Predicate.isString(message.content)
-                    ? message.content
-                    : parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-                  if (message.role === "assistant") {
-                    return [
-                      {
-                        role: "assistant",
-                        text,
-                        toolCalls: message.content.flatMap((part) =>
-                          part.type === "toolCall"
-                            ? [{ name: part.name, arguments: part.arguments }]
-                            : [],
-                        ),
-                        usage: {
-                          input: message.usage.input,
-                          output: message.usage.output,
-                          cost: message.usage.cost.total,
-                        },
-                      },
-                    ];
-                  }
-                  if (message.role === "toolResult")
-                    return [{ role: "toolResult", text, isError: message.isError }];
-                  return [{ role: message.role, text }];
-                }),
-              ),
-              tasks: inspection.tasks.map((task) => ({
-                kind: task.record.kind,
-                state: task.state.kind,
-              })),
-            };
-          }),
-        bridge: (request) =>
-          Bridge.serve(request).pipe(
-            Effect.provideService(Harness, host.harness),
-            Effect.provideService(Session, host.session),
-            Effect.provideService(Bridge.BridgeSecret, bridgeSecret),
-          ),
+        status: () => statusOf(host.harness, host.session, root),
+        bridge: (request) => Bridge.serve(request).pipe(Effect.provideContext(host.context)),
         crash: () => host.abort("example: crash"),
       });
     });

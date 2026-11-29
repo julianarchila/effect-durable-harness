@@ -29,7 +29,7 @@ export const PoliciesLive = Layer.effect(
   Effect.gen(function* () {
     const kv = yield* Cloudflare.KV.ReadWriteNamespace(Settings);
     const decode = Schema.decodeUnknownOption(Schema.fromJsonString(RefundPolicy));
-    const encode = Schema.encodeSync(Schema.fromJsonString(RefundPolicy));
+    const encode = Schema.encodeEffect(Schema.fromJsonString(RefundPolicy));
     return Policies.of({
       refund: Host.withRuntimeContext(kv.get(KEY)).pipe(
         Effect.map((raw) =>
@@ -40,7 +40,10 @@ export const PoliciesLive = Layer.effect(
         Effect.orElseSucceed(() => DEFAULT_REFUND_POLICY),
       ),
       setRefund: (policy) =>
-        Host.withRuntimeContext(kv.put(KEY, encode(policy))).pipe(Effect.orDie),
+        encode(policy).pipe(
+          Effect.flatMap((value) => Host.withRuntimeContext(kv.put(KEY, value))),
+          Effect.orDie,
+        ),
     });
   }),
 ).pipe(Layer.provide(Cloudflare.KV.ReadWriteNamespaceBinding));

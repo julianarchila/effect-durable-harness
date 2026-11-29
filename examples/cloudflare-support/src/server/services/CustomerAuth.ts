@@ -31,14 +31,13 @@ export const CustomerAuthLive = Layer.effect(
   Effect.gen(function* () {
     const kv = yield* Cloudflare.KV.ReadWriteNamespace(CustomerTokens);
     const decode = Schema.decodeUnknownOption(CustomerJson);
-    const encode = Schema.encodeSync(CustomerJson);
+    const encode = Schema.encodeEffect(CustomerJson);
     return CustomerAuth.of({
       issue: (customer) =>
         Effect.gen(function* () {
           const token = `tok_${yield* Random.nextIntBetween(1e8, 1e9 - 1)}${yield* Random.nextIntBetween(1e8, 1e9 - 1)}`;
-          yield* Host.withRuntimeContext(kv.put(`token:${token}`, encode(customer))).pipe(
-            Effect.orDie,
-          );
+          const value = yield* encode(customer).pipe(Effect.orDie);
+          yield* Host.withRuntimeContext(kv.put(`token:${token}`, value)).pipe(Effect.orDie);
           return token;
         }),
       verify: (token) =>

@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { setImmediate } from "node:timers/promises";
 // Runs as a child process under `node --expose-gc` (TrackerRetention.test.ts), which strips the types; hence the
 // relative import of the source instead of the package name, which Vitest resolves but Node does not.
 import * as Tracker from "../src/Tracker.ts";
 
 const retainedSettledObjects: object[] = [];
+const macrotask = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 const retainedLargePrepared: object[] = [];
 const retainedSettledChanges: object[] = [];
 
 async function collect(ref: WeakRef<object>): Promise<void> {
   assert.ok(global.gc, "worker requires --expose-gc");
   for (let attempt = 0; attempt < 30; attempt++) {
-    await setImmediate();
+    await macrotask();
     global.gc();
     if (ref.deref() === undefined) return;
   }
@@ -53,7 +53,7 @@ async function assertRetained(
 ): Promise<void> {
   assert.ok(global.gc, "worker requires --expose-gc");
   for (let attempt = 0; attempt < 5; attempt++) {
-    await setImmediate();
+    await macrotask();
     global.gc();
   }
   assert.notEqual(reference.deref(), undefined, message);
@@ -305,7 +305,7 @@ if (scenario === "settled-lifecycle") {
   };
   const settledHeap = async (): Promise<number> => {
     for (let round = 0; round < 5; round++) {
-      await setImmediate();
+      await macrotask();
       gc();
     }
     return process.memoryUsage().heapUsed;
@@ -315,7 +315,7 @@ if (scenario === "settled-lifecycle") {
   for (let index = 0; index < 10_000; index++) {
     commit();
     // Let WeakRef targets go, as between the jobs of real commits.
-    if (index % 100 === 0) await setImmediate();
+    if (index % 100 === 0) await macrotask();
   }
   // The text itself grows 4 bytes per change.
   const perChange = ((await settledHeap()) - readyHeap) / 10_000 - 4;

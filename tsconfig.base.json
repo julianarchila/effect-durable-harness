@@ -34,7 +34,6 @@
           "@effect/vitest"
         ],
         "diagnosticSeverity": {
-          "importFromBarrel": "error",
           "anyUnknownInErrorContext": "error",
           "unsafeEffectTypeAssertion": "error",
           "instanceOfSchema": "error",
@@ -46,7 +45,7 @@
           "globalErrorInEffectFailure": "error",
           "unknownInEffectCatch": "error",
           "strictBooleanExpressions": "off",
-          "preferSchemaOverJson": "error",
+          "globalJsonInEffect": "error",
           "schemaSyncInEffect": "error",
           "cryptoRandomUUID": "error",
           "cryptoRandomUUIDInEffect": "error",
@@ -58,8 +57,10 @@
           "globalRandom": "error",
           "globalRandomInEffect": "error",
           "globalTimers": "error",
-          "globalTimersInEffect": "error"
-        }
+          "globalTimersInEffect": "error",
+          "unstableApiUsage": "off"
+        },
+        "includeSuggestionsInTsc": false
       }
     ]
   }

@@ -530,14 +530,22 @@ const probeMethods = (
             return kind === "probe.sleep"
               ? yield* tx.createTask(
                   Sleep,
-                  Schema.decodeUnknownSync(Sleep.definition.input)(input),
+                  yield* Schema.decodeUnknownEffect(Sleep.definition.input)(input).pipe(
+                    Effect.orDie,
+                  ),
                   {
                     ownership: { kind: "conversation" },
                   },
                 )
-              : yield* tx.createTask(Busy, Schema.decodeUnknownSync(Busy.definition.input)(input), {
-                  ownership: { kind: "conversation" },
-                });
+              : yield* tx.createTask(
+                  Busy,
+                  yield* Schema.decodeUnknownEffect(Busy.definition.input)(input).pipe(
+                    Effect.orDie,
+                  ),
+                  {
+                    ownership: { kind: "conversation" },
+                  },
+                );
           }),
         )
         .pipe(Effect.orDie);

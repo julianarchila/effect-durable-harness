@@ -1504,11 +1504,13 @@ export const cases: ReadonlyArray<ConformanceCase> = [
         history: "rewindable",
         fork: "asOf",
       } satisfies DocumentCreate;
-      const initial = { revision: 0, rows: rows(0, "row") };
+      const initialValue = () => ({ revision: 0, rows: rows(0, "row") });
+      const replacementValue = () => ({ revision: 100, rows: rows(10_000, "new") });
+      const initial = initialValue();
       const createdAt = yield* commitWrites(storage, [
         { type: "document.create", record, content: { kind: "base", version: 1, value: initial } },
       ]);
-      const beforeReplacement = structuredClone(initial);
+      const beforeReplacement = initialValue();
       let beforeReplacementAt = createdAt;
       for (let revision = 1; revision <= 24; revision++) {
         const index = (revision * 17) % beforeReplacement.rows.length;
@@ -1531,8 +1533,8 @@ export const cases: ReadonlyArray<ConformanceCase> = [
         ]);
       }
 
-      const replacement = { revision: 100, rows: rows(10_000, "new") };
-      const replacementSnapshot = structuredClone(replacement);
+      const replacement = replacementValue();
+      const replacementSnapshot = replacementValue();
       const replacementAt = yield* commitWrites(storage, [
         {
           type: "document.change",
@@ -1543,7 +1545,7 @@ export const cases: ReadonlyArray<ConformanceCase> = [
       const firstReplacementRow = replacement.rows[0];
       if (firstReplacementRow !== undefined) firstReplacementRow.value = -999;
 
-      const current = structuredClone(replacementSnapshot);
+      const current = replacementValue();
       for (let revision = 101; revision <= 124; revision++) {
         const index = (revision * 19) % current.rows.length;
         const row = current.rows[index];

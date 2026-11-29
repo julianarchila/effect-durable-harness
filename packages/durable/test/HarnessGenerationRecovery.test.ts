@@ -467,7 +467,7 @@ describeEachBackend("generation recovery", (backend) => {
         const stored = Option.getOrThrow(yield* storage.task(taskId));
         if (stored.state.status !== "sleeping") throw new Error("expected a sleeping task");
         const PollCheckpoint = Schema.Record(Schema.String, Schema.Json);
-        const { thinkingLevel: _thinkingLevel, ...older } = Schema.decodeUnknownSync(
+        const { thinkingLevel: _thinkingLevel, ...older } = yield* Schema.decodeUnknownEffect(
           PollCheckpoint,
         )(stored.state.checkpoint);
         yield* commitWrites(storage, [

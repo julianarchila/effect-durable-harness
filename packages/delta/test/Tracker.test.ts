@@ -103,7 +103,7 @@ describe("delta tracker transactional overlay lifecycle", () => {
     "allows Promise resolution to inspect a settled draft without reporting a false failure",
     () =>
       Effect.gen(function* () {
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        // @effect-diagnostics-next-line globalJsonInEffect:off
         const initial = JSON.parse('{"then":"document-value","value":1}') as {
           then: string;
           value: number;

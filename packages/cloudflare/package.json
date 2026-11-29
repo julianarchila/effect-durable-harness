@@ -60,7 +60,6 @@
     "@alchemy.run/test": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@effect-durable-harness/opencode": "workspace:*",
-    "@effect/language-service": "catalog:",
     "@effect/sql-sqlite-do": "catalog:",
     "@effect/vitest": "catalog:",
     "@opencode/ai": "catalog:",

@@ -20,6 +20,5 @@ export default Alchemy.Stack(
     const api = yield* Api;
     return { url: `http://localhost:${API_PORT}`, service: api.name };
     // The two classes are independent; the Api requires both.
-    // @effect-diagnostics-next-line layerMergeAllWithDependencies:off
   }).pipe(Effect.provide(Layer.mergeAll(ProbeLive, StorageConformanceLive))),
 );

@@ -672,7 +672,7 @@ describeEachBackend("hook tasks, combined", (backend) => {
         const storage = yield* AgentStorage;
         const kinds: Array<string | undefined> = [];
         const waited = generation.state.status === "waiting" ? generation.state.checkpoint : null;
-        for (const id of Schema.decodeUnknownSync(HookWait)(waited).tasks) {
+        for (const id of (yield* Schema.decodeUnknownEffect(HookWait)(waited)).tasks) {
           // SAFETY: a task ID listed in the generation's checkpoint.
           const record = yield* storage.task(id as TaskId);
           kinds.push(Option.getOrUndefined(record)?.kind);

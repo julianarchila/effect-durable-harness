@@ -72,6 +72,13 @@ const NEWLINE = 0x0a;
 // Control characters except tab and newline, and the interlinear annotation characters.
 // oxlint-disable-next-line eslint/no-control-regex -- matching control characters is the point
 const INVALID_OUTPUT = /[\x00-\x08\x0b-\x1f\ufff9-\ufffb]/g;
+// workerd, Node and Bun all provide the Encoding API. Core loads no runtime's types, so it declares the part it uses.
+declare const TextEncoder: new () => { encode(input: string): Uint8Array };
+declare const TextDecoder: new (
+  label: string,
+  options: { readonly ignoreBOM: boolean },
+) => { decode(input?: Uint8Array, options?: { readonly stream: boolean }): string };
+
 const encoder = new TextEncoder();
 /** Slices decode exactly: a U+FEFF at a slice's start is text, not a byte-order mark. */
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });

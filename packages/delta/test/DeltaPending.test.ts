@@ -5,7 +5,6 @@ import * as Delta from "@effect-durable-harness/delta/Delta";
 import * as PendingOps from "@effect-durable-harness/delta/PendingOps";
 import * as Tracker from "@effect-durable-harness/delta/Tracker";
 import * as Wire from "@effect-durable-harness/delta/Wire";
-import { setImmediate } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
@@ -745,8 +744,7 @@ const collect = (() => {
   const gc = runInNewContext("gc") as () => void;
   return async (): Promise<void> => {
     for (let round = 0; round < 5; round++) {
-      // A macrotask turn from `node:timers/promises`, since global timers are linted out.
-      await setImmediate();
+      await new Promise((resolve) => setImmediate(resolve));
       gc();
     }
   };

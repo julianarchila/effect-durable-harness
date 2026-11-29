@@ -455,7 +455,7 @@ describe("faux provider", () => {
         assert.include(types, type);
       assert.isAbove(toolCallDeltas.length, 1);
       assert.deepStrictEqual(
-        Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(toolCallDeltas.join("")),
+        yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(toolCallDeltas.join("")),
         {
           text: "hi",
           count: 12,

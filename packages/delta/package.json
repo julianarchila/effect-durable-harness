@@ -2,6 +2,8 @@
   "name": "@effect-durable-harness/delta",
   "version": "0.1.0",
   "description": "Immutable JSON revisions and exact operation batches.",
+  "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
+  "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -53,6 +55,6 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "effect": "^4.0.6"
+    "effect": "^4.1.4"
   }
 }

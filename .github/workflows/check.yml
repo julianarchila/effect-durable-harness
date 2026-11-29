@@ -67,18 +67,36 @@ jobs:
       - name: Test
         run: bun run ${{ matrix.filter }} test
 
+  # Installs the packed tarballs in a project outside the repository and
+  # checks that they compile and load.
+  packs:
+    name: Packs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/setup
+      - name: Check packs
+        run: bun run check:packs
+
   # The single required status check: passes only if every job above passed.
   check:
     name: Check
-    needs: [static, test-matrix]
+    needs: [static, test-matrix, packs]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 5
     steps:
       - name: Check jobs
-        if: needs.static.result != 'success' || needs.test-matrix.result != 'success'
+        if: needs.static.result != 'success' || needs.test-matrix.result != 'success' || needs.packs.result != 'success'
         run: |
           echo "static: ${{ needs.static.result }}"
           echo "test: ${{ needs.test-matrix.result }}"
+          echo "packs: ${{ needs.packs.result }}"
           exit 1

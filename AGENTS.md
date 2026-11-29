@@ -34,6 +34,7 @@ effect-durable-harness is an Effect-native and Alchemy-native framework for dura
 - Gates: `bun run typecheck`, `bun run test`, `bun run lint`, `bun run fmt:check` (`bun run fmt` fixes formatting).
 - `bun run build` builds the packages; `bun run pack:local` packs them into `.packs/`.
 - `bun run dev` / `deploy` / `destroy`: Alchemy in `examples/cloudflare-chat`.
+- `bunx changeset` adds a changeset to a PR that changes a published package; `bunx changeset version` bumps the versions in a release PR.
 
 Versions live in the root `package.json` `catalog`. Changes to a dependency are `bun patch`es in `patches/`, described in `patches/UPSTREAM.md`. To verify a change on Cloudflare, use the `verify-on-cloudflare` skill.
 

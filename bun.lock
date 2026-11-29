@@ -68,6 +68,29 @@
         "vitest": "catalog:",
       },
     },
+    "examples/cloudflare-sandbox": {
+      "name": "@effect-durable-harness/example-cloudflare-sandbox",
+      "version": "0.0.0",
+      "dependencies": {
+        "@alchemy.run/cloudflare": "catalog:",
+        "@effect-durable-harness/cloudflare": "workspace:*",
+        "@effect-durable-harness/core": "workspace:*",
+        "@effect-durable-harness/host": "workspace:*",
+        "@effect-durable-harness/opencode": "workspace:*",
+        "@effect-durable-harness/sandbox": "workspace:*",
+        "@effect-durable-harness/sandbox-cloudflare": "workspace:*",
+        "@opencode/ai": "catalog:",
+        "alchemy": "catalog:",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@alchemy.run/test": "catalog:",
+        "@cloudflare/workers-types": "catalog:",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:",
+      },
+    },
     "examples/cloudflare-support": {
       "name": "@effect-durable-harness/example-cloudflare-support",
       "version": "0.0.0",
@@ -124,7 +147,7 @@
     },
     "packages/cloudflare": {
       "name": "@effect-durable-harness/cloudflare",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
         "@effect-durable-harness/delta": "workspace:*",
@@ -155,7 +178,7 @@
     },
     "packages/delta": {
       "name": "@effect-durable-harness/delta",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "@effect/vitest": "catalog:",
         "effect": "catalog:",
@@ -168,7 +191,7 @@
     },
     "packages/durable": {
       "name": "@effect-durable-harness/core",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@effect-durable-harness/delta": "workspace:*",
       },
@@ -186,7 +209,7 @@
     },
     "packages/host": {
       "name": "@effect-durable-harness/host",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
         "@effect-durable-harness/delta": "workspace:*",
@@ -213,7 +236,7 @@
     },
     "packages/opencode": {
       "name": "@effect-durable-harness/opencode",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
         "@opencode/ai": "catalog:",
@@ -252,6 +275,45 @@
       },
       "peerDependencies": {
         "@alchemy.run/rivet": "2.0.0-beta.87",
+        "alchemy": "2.0.0-beta.87",
+        "effect": "^4.1.0",
+      },
+    },
+    "packages/sandbox": {
+      "name": "@effect-durable-harness/sandbox",
+      "version": "0.0.0",
+      "dependencies": {
+        "@effect-durable-harness/core": "workspace:*",
+      },
+      "devDependencies": {
+        "@effect/vitest": "catalog:",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.0",
+      },
+    },
+    "packages/sandbox-cloudflare": {
+      "name": "@effect-durable-harness/sandbox-cloudflare",
+      "version": "0.0.0",
+      "dependencies": {
+        "@effect-durable-harness/cloudflare": "workspace:*",
+        "@effect-durable-harness/core": "workspace:*",
+        "@effect-durable-harness/sandbox": "workspace:*",
+      },
+      "devDependencies": {
+        "@alchemy.run/cloudflare": "catalog:",
+        "@cloudflare/workers-types": "catalog:",
+        "@types/bun": "catalog:",
+        "alchemy": "catalog:",
+        "effect": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "@alchemy.run/cloudflare": "2.0.0-beta.87",
         "alchemy": "2.0.0-beta.87",
         "effect": "^4.1.0",
       },
@@ -484,6 +546,8 @@
 
     "@effect-durable-harness/example-cloudflare-followup": ["@effect-durable-harness/example-cloudflare-followup@workspace:examples/cloudflare-followup"],
 
+    "@effect-durable-harness/example-cloudflare-sandbox": ["@effect-durable-harness/example-cloudflare-sandbox@workspace:examples/cloudflare-sandbox"],
+
     "@effect-durable-harness/example-cloudflare-support": ["@effect-durable-harness/example-cloudflare-support@workspace:examples/cloudflare-support"],
 
     "@effect-durable-harness/example-rivet-chat": ["@effect-durable-harness/example-rivet-chat@workspace:examples/rivet-chat"],
@@ -495,6 +559,10 @@
     "@effect-durable-harness/oxlint": ["@effect-durable-harness/oxlint@workspace:tools/oxlint/durable"],
 
     "@effect-durable-harness/rivet": ["@effect-durable-harness/rivet@workspace:packages/rivet"],
+
+    "@effect-durable-harness/sandbox": ["@effect-durable-harness/sandbox@workspace:packages/sandbox"],
+
+    "@effect-durable-harness/sandbox-cloudflare": ["@effect-durable-harness/sandbox-cloudflare@workspace:packages/sandbox-cloudflare"],
 
     "@effect/platform-bun": ["@effect/platform-bun@4.1.4", "", { "dependencies": { "@effect/platform-node-shared": "4.1.4" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-Vdq82GOrD5HVF43aXVwHeX+4uIOrgAnjju9MEyizzFZ3yt3A6x9prtmHej1q/zAOaeNddtkpPr2ExHEvZ13S6Q=="],
 

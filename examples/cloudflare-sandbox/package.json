@@ -1,0 +1,32 @@
+{
+  "name": "@effect-durable-harness/example-cloudflare-sandbox",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "alchemy deploy",
+    "destroy": "alchemy destroy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config vitest.workerd.config.ts",
+    "test:live": "vitest run --config vitest.live.config.ts"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "catalog:",
+    "@effect-durable-harness/cloudflare": "workspace:*",
+    "@effect-durable-harness/core": "workspace:*",
+    "@effect-durable-harness/host": "workspace:*",
+    "@effect-durable-harness/opencode": "workspace:*",
+    "@effect-durable-harness/sandbox": "workspace:*",
+    "@effect-durable-harness/sandbox-cloudflare": "workspace:*",
+    "@opencode/ai": "catalog:",
+    "alchemy": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy.run/test": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

@@ -2,7 +2,7 @@
  * The model services: Gemini through `@effect-durable-harness/opencode`, or with `CHAT_MODEL=faux` a scripted fake that the
  * workerd tests drive with no key.
  */
-import { Google } from "@opencode/ai/providers";
+import { google } from "@opencode/ai/providers";
 import type { Message } from "@effect-durable-harness/core/Message";
 import type { Models } from "@effect-durable-harness/core/Models";
 import * as FauxModel from "@effect-durable-harness/core/testing/FauxModel";
@@ -45,7 +45,7 @@ const gemini = (apiKey: string): OpencodeModels.OpencodeModel => ({
   provider: GEMINI.provider,
   id: GEMINI.modelId,
   api: "opencode-ai:gemini",
-  model: Google.configure({ apiKey }).model(GEMINI.modelId),
+  model: google({ apiKey }).model(GEMINI.modelId),
   contextWindow: 1_048_576,
   maxTokens: 65_536,
   reasoning: true,

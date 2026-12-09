@@ -121,8 +121,8 @@ describe("stop reasons", () => {
         });
         assert.strictEqual(terminal.stopReason, stopReason);
         assert.strictEqual(terminal.rawStopReason, raw);
-        // `stop_details.explanation` is preferred.
-        if (raw === "refusal") assert.strictEqual(terminal.errorMessage, "Declined: cyber");
+        // opencode's `detail`: `stop_details.explanation`, with its category.
+        if (raw === "refusal") assert.strictEqual(terminal.errorMessage, "Declined: cyber (cyber)");
       }),
     );
   }

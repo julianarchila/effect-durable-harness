@@ -4,7 +4,7 @@
  * Opt-in: it runs only under `test:live`, and is skipped without `GOOGLE_GENERATIVE_AI_API_KEY`.
  */
 import { assert, describe, it } from "@effect/vitest";
-import { Google } from "@opencode/ai/providers";
+import { google } from "@opencode/ai/providers";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -58,7 +58,7 @@ describe.skipIf(apiKey === undefined)("live turns (gemini-3.8-flash)", () => {
       Effect.gen(function* () {
         const model: OpencodeModels.OpencodeModel = {
           ...gemini38,
-          model: Google.configure({ apiKey: apiKey ?? "" }).model(gemini38.id),
+          model: google({ apiKey: apiKey ?? "" }).model(gemini38.id),
         };
         const recorder = recordingFetch(globalThis.fetch);
         const layer = OpencodeModels.layer([model]).pipe(Layer.provide(fetchLayer(recorder.fetch)));

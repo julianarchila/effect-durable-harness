@@ -2,7 +2,7 @@
  * The model the tests run, the layer over a replaying `fetch`, and fixture loading.
  */
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Anthropic, Google } from "@opencode/ai/providers";
+import { anthropic, google } from "@opencode/ai/providers";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -27,7 +27,7 @@ export const haiku55: OpencodeModels.OpencodeModel = {
   provider: "anthropic",
   id: "claude-haiku-5-5",
   api: "opencode-ai:anthropic-messages",
-  model: Anthropic.configure({ apiKey: "test-key" }).model("claude-haiku-5-5"),
+  model: anthropic({ apiKey: "test-key" }).model("claude-haiku-5-5"),
   contextWindow: 1_000_000,
   maxTokens: 4096,
   reasoning: true,
@@ -53,7 +53,7 @@ export const gemini38: OpencodeModels.OpencodeModel = {
   provider: "google",
   id: "gemini-3.8-flash",
   api: "opencode-ai:gemini",
-  model: Google.configure({ apiKey: "test-key" }).model("gemini-3.8-flash"),
+  model: google({ apiKey: "test-key" }).model("gemini-3.8-flash"),
   contextWindow: 1_048_576,
   maxTokens: 65_536,
   reasoning: true,
@@ -70,7 +70,7 @@ export const withId = (
 ): OpencodeModels.OpencodeModel => ({
   ...model,
   id,
-  model: Anthropic.configure({ apiKey: "test-key" }).model(id),
+  model: anthropic({ apiKey: "test-key" }).model(id),
 });
 
 export const fetchLayer = (fetch: typeof globalThis.fetch) =>
@@ -133,6 +133,6 @@ export const withGeminiId = (
 ): OpencodeModels.OpencodeModel => ({
   ...gemini38,
   id,
-  model: Google.configure({ apiKey: "test-key" }).model(id),
+  model: google({ apiKey: "test-key" }).model(id),
   ...overrides,
 });

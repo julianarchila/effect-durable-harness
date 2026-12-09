@@ -3,7 +3,7 @@
  * start, deltas and end, each with the partial so far (`stopReason: "pending"`), and one terminal `done` or `error`.
  * What a provider does while it parses a stream, on opencode's already parsed events.
  */
-import type { AIError, LLMEvent, ProviderMetadata } from "@opencode/ai/effect";
+import type { AIError, FinishDetails, NativeMetadata, StreamEvent } from "@opencode/ai/effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Types from "effect/Types";
@@ -31,6 +31,18 @@ type Block =
   | { readonly key: string; readonly content: ThinkingContent }
   | { readonly key: string; readonly content: ToolCall };
 
+/**
+ * A stream failure, as the adapter folds it: opencode fails the stream with an `AIError` and has no error event, so
+ * `failure` turns the error into this one.
+ */
+export interface ProviderFailure {
+  readonly type: "provider-error";
+  readonly message: string;
+}
+
+/** What the assembler folds: opencode's events and the failure a stream ends with. */
+export type Event = StreamEvent | ProviderFailure;
+
 export interface State {
   readonly message: AssistantMessage;
   readonly blocks: ReadonlyArray<Block>;
@@ -42,9 +54,9 @@ export interface State {
 
 export interface StartInput {
   readonly model: ResolvedModel;
-  /** The opencode protocol, to word the adapter's own error texts. */
-  readonly protocol: string;
-  /** The `providerMetadata` namespace replay data is read from. */
+  /** The name of the model's opencode API, to word the adapter's own error texts. */
+  readonly api: string;
+  /** The `native` namespace replay data is read from. */
   readonly metadataKey: string;
   readonly timestamp: number;
 }
@@ -54,12 +66,12 @@ export interface Assembler {
   /** One event: the next state, and the kernel events it produces. */
   readonly step: (
     state: State,
-    event: LLMEvent,
+    event: Event,
   ) => readonly [State, ReadonlyArray<AssistantMessageEvent>];
   /** The terminal event once the stream ends. */
   readonly finish: (state: State) => ReadonlyArray<AssistantMessageEvent>;
-  /** The provider-error event a failed stream ends with: the content so far is kept. */
-  readonly failure: (error: AIError) => LLMEvent;
+  /** The event a failed stream ends with: the content so far is kept. */
+  readonly failure: (error: AIError) => ProviderFailure;
 }
 
 export const make = (input: StartInput): Assembler => {
@@ -73,7 +85,7 @@ export const make = (input: StartInput): Assembler => {
       provider: input.model.provider,
       model: input.model.id,
       // Anthropic reports usage in `message_start`, so a response that fails, is cut or is aborted after it could
-      // still carry its input tokens and cost for `core.usage` to count. `@opencode/ai` 2.2.5 keeps the
+      // still carry its input tokens and cost for `core.usage` to count. `@opencode/ai` 2.4.6 keeps the
       // `message_start` usage in its parser state and emits usage only on `step-finish` and `finish`
       // (`protocols/anthropic-messages.ts`, `onMessageStart` and `onMessageStop`; `protocols/utils/lifecycle.ts`,
       // `finish`): no event before them carries it. So usage stays zero until `finish`, and a failed, cut-off or
@@ -108,11 +120,11 @@ export const make = (input: StartInput): Assembler => {
 
 const applyWith =
   (input: StartInput) =>
-  (state: State, event: LLMEvent): State => {
+  (state: State, event: Event): State => {
     switch (event.type) {
       case "text-delta": {
         // Gemini signs a text block on one of its deltas.
-        const signature = thoughtSignature(event.providerMetadata, input.metadataKey);
+        const signature = thoughtSignature(event.native, input.metadataKey);
         if (event.text.length === 0 && signature === undefined) return state;
         return updateText(state, event.id, (block) =>
           signedText(block.text + event.text, retainSignature(block.textSignature, signature)),
@@ -120,14 +132,14 @@ const applyWith =
       }
       case "text-end": {
         // opencode: an end event's `text` is authoritative and replaces the deltas (`schema/events.ts`, `TextEnd`).
-        const signature = thoughtSignature(event.providerMetadata, input.metadataKey);
+        const signature = thoughtSignature(event.native, input.metadataKey);
         if (event.text === undefined && signature === undefined) return state;
         return updateText(state, event.id, (block) =>
           signedText(event.text ?? block.text, retainSignature(block.textSignature, signature)),
         );
       }
       case "reasoning-start": {
-        const data = replayData(event.providerMetadata, input.metadataKey)?.redactedData;
+        const data = replayData(event.native, input.metadataKey)?.redactedData;
         if (data === undefined) return state;
         return updateThinking(state, event.id, () => ({
           type: "thinking",
@@ -138,14 +150,14 @@ const applyWith =
       }
       case "reasoning-delta": {
         // Gemini signs a thought on one of its deltas.
-        const signature = thoughtSignature(event.providerMetadata, input.metadataKey);
+        const signature = thoughtSignature(event.native, input.metadataKey);
         if (event.text.length === 0 && signature === undefined) return state;
         return updateThinking(state, event.id, (block) =>
           withThoughtSignature({ ...block, thinking: block.thinking + event.text }, signature),
         );
       }
       case "reasoning-end": {
-        const data = replayData(event.providerMetadata, input.metadataKey);
+        const data = replayData(event.native, input.metadataKey);
         const signature = data?.signature;
         const thought = data?.thoughtSignature;
         const text = event.text;
@@ -192,7 +204,7 @@ const applyWith =
               Option.getOrElse(() => ({})),
             ),
             // Gemini signs the call itself.
-            thoughtSignature(event.providerMetadata, input.metadataKey),
+            thoughtSignature(event.native, input.metadataKey),
           ),
         );
       case "tool-input-error":
@@ -309,7 +321,7 @@ const replaceAt = (
 const eventsOf = (
   state: State,
   next: State,
-  event: LLMEvent,
+  event: Event,
 ): ReadonlyArray<AssistantMessageEvent> => {
   const partial = next.message;
   switch (event.type) {
@@ -416,11 +428,11 @@ const textOfThinking = (block: ThinkingContent | ToolCall): string =>
 // Finish
 // -----------------------------------------------------------------------------
 
-type FinishEvent = Extract<LLMEvent, { readonly type: "finish" }>;
+type FinishEvent = Extract<StreamEvent, { readonly type: "finish" }>;
 
 const finishWith = (state: State, event: FinishEvent, input: StartInput): State => {
   const u = event.usage;
-  const metadata = replayData(u?.providerMetadata, input.metadataKey);
+  const metadata = replayData(u?.native, input.metadataKey);
   const cacheWrite1h = metadata?.cache_creation?.ephemeral_1h_input_tokens;
   const counts: Types.Mutable<Omit<Usage, "cost">> = {
     input: u?.nonCachedInputTokens ?? 0,
@@ -436,19 +448,17 @@ const finishWith = (state: State, event: FinishEvent, input: StartInput): State 
   };
   // On Anthropic Messages `cacheWrite1h` is always written, 0 when the response reports no TTL breakdown; on other
   // protocols only when reported.
-  if (cacheWrite1h !== undefined || input.protocol === ANTHROPIC_MESSAGES)
+  if (cacheWrite1h !== undefined || input.api === ANTHROPIC_MESSAGES)
     counts.cacheWrite1h = cacheWrite1h ?? 0;
   if (u?.reasoningTokens !== undefined) counts.reasoning = u.reasoningTokens;
   const stop =
-    input.protocol === GEMINI
-      ? toGeminiStopReason(event.reason)
-      : toStopReason(event.reason, noStopReasonText(input));
+    input.api === GEMINI ? toGeminiStopReason(event) : toStopReason(event, noStopReasonText(input));
   const message: Types.Mutable<AssistantMessage> = {
     ...state.message,
     stopReason: stop.stopReason,
     usage: { ...counts, cost: calculateCost(input.model, counts) },
   };
-  if (event.reason.raw !== undefined) message.rawStopReason = event.reason.raw;
+  if (event.raw !== undefined) message.rawStopReason = event.raw;
   if (stop.errorMessage !== undefined) message.errorMessage = stop.errorMessage;
   return { ...state, finished: true, message };
 };
@@ -467,16 +477,16 @@ const REFUSED = "The model refused to complete the request";
  * opencode normalizes Anthropic's `model_context_window_exceeded` to `length`, so it ends as `length` rather than as
  * an unhandled reason (`error`). The raw value stays in `rawStopReason`.
  */
-export const toStopReason = (reason: FinishEvent["reason"], noStopReason: string): StopMapping => {
+export const toStopReason = (reason: FinishDetails, noStopReason: string): StopMapping => {
   if (reason.raw === "refusal")
-    return { stopReason: "error", errorMessage: reason.explanation ?? REFUSED };
+    return { stopReason: "error", errorMessage: reason.detail ?? REFUSED };
   // Content flagged by safety filters. opencode normalizes it to `unknown`.
   if (reason.raw === "sensitive")
     return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };
   // A stream that ends with the stop reason still pending.
-  if (reason.raw === undefined && reason.normalized === "unknown")
+  if (reason.raw === undefined && reason.reason === "unknown")
     return { stopReason: "error", errorMessage: noStopReason };
-  switch (reason.normalized) {
+  switch (reason.reason) {
     case "stop":
       return { stopReason: "stop" };
     case "length":
@@ -484,12 +494,12 @@ export const toStopReason = (reason: FinishEvent["reason"], noStopReason: string
     case "tool-calls":
       return { stopReason: "toolUse" };
     case "content-filter":
-      return { stopReason: "error", errorMessage: reason.explanation ?? REFUSED };
+      return { stopReason: "error", errorMessage: reason.detail ?? REFUSED };
     case "error":
     case "unknown":
       return {
         stopReason: "error",
-        errorMessage: `Unhandled stop reason: ${reason.raw ?? reason.normalized}`,
+        errorMessage: `Unhandled stop reason: ${reason.raw ?? reason.reason}`,
       };
   }
 };
@@ -504,10 +514,10 @@ export const toStopReason = (reason: FinishEvent["reason"], noStopReason: string
  * "Gemini stopped with …", and no `rawStopReason`. Neither text matches the kernel's retry patterns: the outcome is
  * the same.
  */
-export const toGeminiStopReason = (reason: FinishEvent["reason"]): StopMapping => {
-  if (reason.raw === undefined && reason.normalized === "unknown")
+export const toGeminiStopReason = (reason: FinishDetails): StopMapping => {
+  if (reason.raw === undefined && reason.reason === "unknown")
     return { stopReason: "error", errorMessage: NO_FINISH_REASON };
-  switch (reason.normalized) {
+  switch (reason.reason) {
     case "stop":
       return { stopReason: "stop" };
     case "tool-calls":
@@ -517,7 +527,7 @@ export const toGeminiStopReason = (reason: FinishEvent["reason"]): StopMapping =
     default:
       return {
         stopReason: "error",
-        errorMessage: `Provider stopped with: ${reason.raw ?? reason.normalized}`,
+        errorMessage: `Provider stopped with: ${reason.raw ?? reason.reason}`,
       };
   }
 };
@@ -573,9 +583,9 @@ const errorText = (error: AIError, cutText: string): string =>
  * The text for a stream that ends before its terminal event, per protocol. All match the kernel's retry patterns.
  */
 const incompleteStreamText = (input: StartInput): string =>
-  input.protocol === ANTHROPIC_MESSAGES
+  input.api === ANTHROPIC_MESSAGES
     ? "Anthropic stream ended before message_stop"
-    : input.protocol === GEMINI
+    : input.api === GEMINI
       ? NO_FINISH_REASON
       : `${input.model.provider} stream ended without a terminal event`;
 
@@ -584,11 +594,11 @@ const incompleteStreamText = (input: StartInput): string =>
  * "ended without".
  */
 const noStopReasonText = (input: StartInput): string =>
-  input.protocol === ANTHROPIC_MESSAGES
+  input.api === ANTHROPIC_MESSAGES
     ? "Anthropic stream ended without a stop reason"
     : `${input.model.provider} stream ended without a terminal event`;
 
-/** The replay and usage data opencode's Anthropic and Gemini protocols put in `providerMetadata`. */
+/** The replay and usage data opencode's Anthropic and Gemini protocols put in `native`. */
 const ReplayData = Schema.Struct({
   signature: Schema.optional(Schema.String),
   thoughtSignature: Schema.optional(Schema.String),
@@ -598,8 +608,8 @@ const ReplayData = Schema.Struct({
   ),
 });
 
-const replayData = (metadata: ProviderMetadata | undefined, key: string) =>
+const replayData = (metadata: NativeMetadata | undefined, key: string) =>
   Schema.decodeUnknownOption(ReplayData)(metadata?.[key]).pipe(Option.getOrUndefined);
 
-const thoughtSignature = (metadata: ProviderMetadata | undefined, key: string) =>
+const thoughtSignature = (metadata: NativeMetadata | undefined, key: string) =>
   replayData(metadata, key)?.thoughtSignature;

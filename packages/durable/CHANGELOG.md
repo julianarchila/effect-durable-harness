@@ -1,5 +1,11 @@
 # @effect-durable-harness/core
 
+## 0.2.1
+
+### Patch Changes
+
+- @effect-durable-harness/delta@0.2.1
+
 ## 0.2.0
 
 ### Patch Changes

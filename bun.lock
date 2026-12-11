@@ -124,7 +124,7 @@
     },
     "packages/cloudflare": {
       "name": "@effect-durable-harness/cloudflare",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
         "@effect-durable-harness/delta": "workspace:*",
@@ -155,7 +155,7 @@
     },
     "packages/delta": {
       "name": "@effect-durable-harness/delta",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@effect/vitest": "catalog:",
         "effect": "catalog:",
@@ -168,7 +168,7 @@
     },
     "packages/durable": {
       "name": "@effect-durable-harness/core",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@effect-durable-harness/delta": "workspace:*",
       },
@@ -186,7 +186,7 @@
     },
     "packages/host": {
       "name": "@effect-durable-harness/host",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
         "@effect-durable-harness/delta": "workspace:*",
@@ -213,7 +213,7 @@
     },
     "packages/opencode": {
       "name": "@effect-durable-harness/opencode",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
         "@opencode/ai": "catalog:",

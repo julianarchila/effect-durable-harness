@@ -1,6 +1,6 @@
 {
   "name": "@effect-durable-harness/delta",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Immutable JSON revisions and exact operation batches.",
   "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
   "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",

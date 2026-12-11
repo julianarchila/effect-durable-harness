@@ -4,9 +4,8 @@
  */
 import type {
   CachePolicy,
-  ContentPart,
   HttpOptions,
-  LLM,
+  LLMRequestInput,
   Message as OcMessage,
   ToolResultValue,
 } from "@opencode/ai/effect";
@@ -34,18 +33,23 @@ import {
   transformMessages,
 } from "./transcript.ts";
 
-type RequestInput = Parameters<typeof LLM.request>[0];
+type RequestInput = LLMRequestInput;
 
-/** The opencode protocol id whose provider options this adapter writes. */
-export const ANTHROPIC_MESSAGES = "anthropic-messages";
+/** One part of a user message's content, as opencode takes it. */
+type UserPart = Exclude<OcMessage.UserContentInput, string | ReadonlyArray<unknown>>;
+/** One part of an assistant message's content, as opencode takes it. */
+type AssistantPart = Exclude<OcMessage.AssistantContentInput, string | ReadonlyArray<unknown>>;
 
-/** The `providerMetadata` namespace opencode reads replay data from, as its protocols compute it. */
-export const providerMetadataKey = (model: OpencodeModel): string =>
-  model.model.route.providerMetadataKey ?? String(model.model.provider);
+/** The name of the opencode API whose provider options this adapter writes: Anthropic Messages. */
+export const ANTHROPIC_MESSAGES = "messages";
+
+/** The `native` namespace opencode reads replay data from: the API's `metadataKey`, else the provider. */
+export const metadataKey = (model: OpencodeModel): string =>
+  model.model.api.metadataKey ?? String(model.model.provider);
 
 export const toRequest = (model: OpencodeModel, request: GenerateRequest): RequestInput => {
-  const key = providerMetadataKey(model);
-  const gemini = model.model.route.protocol === GEMINI;
+  const key = metadataKey(model);
+  const gemini = model.model.api.name === GEMINI;
   const resolved = transformMessages(
     resolveTranscript(request.messages, model.supportsMidConvoSystemMessages ?? false),
     model,
@@ -76,20 +80,20 @@ export const toRequest = (model: OpencodeModel, request: GenerateRequest): Reque
     })),
     // The output cap is the request's, else the model's. It is not clamped to the context window left, which needs
     // a token estimate; a request over the window fails with the provider's overflow text, which the kernel classifies.
-    generation: { maxTokens: request.maxTokens ?? model.maxTokens },
+    maxTokens: request.maxTokens ?? model.maxTokens,
   };
   const cache = cachePolicy(options.cacheRetention);
   if (cache !== undefined) input.cache = cache;
   // The session id goes with caching, and not when caching is off.
   if (request.sessionId !== undefined && options.cacheRetention !== "none")
-    input.promptCacheKey = request.sessionId;
-  if (model.model.route.protocol === ANTHROPIC_MESSAGES) {
-    const providerOptions = anthropicOptions(model, request);
-    if (providerOptions !== undefined) input.providerOptions = providerOptions;
+    input.affinity = request.sessionId;
+  if (model.model.api.name === ANTHROPIC_MESSAGES) {
+    const native = anthropicOptions(model, request);
+    if (native !== undefined) input.native = native;
   }
   if (gemini) {
     const thinking = thinkingConfig(model, request.reasoning);
-    if (thinking !== undefined) input.providerOptions = { thinkingConfig: thinking };
+    if (thinking !== undefined) input.native = { thinkingConfig: thinking };
   }
   const http = httpOptions(options);
   if (http !== undefined) input.http = http;
@@ -127,31 +131,31 @@ const toMessage = (
   }
 };
 
-const userContent = (message: UserMessage): Array<ContentPart> =>
+const userContent = (message: UserMessage): Array<UserPart> =>
   Predicate.isString(message.content)
     ? [{ type: "text", text: message.content }]
     : message.content.map((part) => (part.type === "text" ? textPart(part) : mediaPart(part)));
 
-const textPart = (part: TextContent): ContentPart => ({ type: "text", text: part.text });
+const textPart = (part: TextContent): UserPart => ({ type: "text", text: part.text });
 
-const mediaPart = (part: ImageContent): ContentPart => ({
+const mediaPart = (part: ImageContent): UserPart => ({
   type: "media",
   media: Media.base64(part.data, part.mimeType),
 });
 
-const assistantContent = (message: AssistantMessage, key: string): Array<ContentPart> =>
-  message.content.flatMap((block): Array<ContentPart> => {
+const assistantContent = (message: AssistantMessage, key: string): Array<AssistantPart> =>
+  message.content.flatMap((block): Array<AssistantPart> => {
     switch (block.type) {
       case "text":
         return block.text.trim().length === 0 ? [] : [{ type: "text", text: block.text }];
       case "thinking": {
-        // opencode reads replay data from `providerMetadata`.
+        // opencode reads replay data from `native`.
         if (block.redacted === true) {
           return [
             {
               type: "reasoning",
               text: "",
-              providerMetadata: { [key]: { redactedData: block.thinkingSignature ?? "" } },
+              native: { [key]: { redactedData: block.thinkingSignature ?? "" } },
             },
           ];
         }
@@ -160,7 +164,7 @@ const assistantContent = (message: AssistantMessage, key: string): Array<Content
             {
               type: "reasoning",
               text: block.thinking,
-              providerMetadata: { [key]: { signature: block.thinkingSignature } },
+              native: { [key]: { signature: block.thinkingSignature } },
             },
           ];
         }
@@ -187,8 +191,8 @@ const assistantContent = (message: AssistantMessage, key: string): Array<Content
  * thinking block stays a thought part, signed or not. Another model's blocks reach here without their signatures
  * (`transformMessages`).
  */
-const geminiContent = (message: AssistantMessage, key: string): Array<ContentPart> =>
-  message.content.flatMap((block): Array<ContentPart> => {
+const geminiContent = (message: AssistantMessage, key: string): Array<AssistantPart> =>
+  message.content.flatMap((block): Array<AssistantPart> => {
     switch (block.type) {
       case "text": {
         const signature = replayableSignature(block.textSignature);
@@ -217,9 +221,9 @@ const geminiContent = (message: AssistantMessage, key: string): Array<ContentPar
     }
   });
 
-/** opencode's Gemini protocol reads a part's signature from `providerMetadata[key].thoughtSignature`. */
+/** opencode's Gemini protocol reads a part's signature from `native[key].thoughtSignature`. */
 const signed = (key: string, signature: string | undefined) =>
-  signature === undefined ? {} : { providerMetadata: { [key]: { thoughtSignature: signature } } };
+  signature === undefined ? {} : { native: { [key]: { thoughtSignature: signature } } };
 
 /**
  * A result's text is joined by newlines, and its images are sent as blocks. opencode's `error` result carries text only (`ToolResultValue`), so an error result's
@@ -245,11 +249,11 @@ const toolResult = (message: ToolResultMessage): ToolResultValue => {
 // -----------------------------------------------------------------------------
 
 /** `headers` and `timeoutMs` → opencode's HTTP options; `timeoutMs` bounds the whole request. */
-const httpOptions = (options: StreamOptions): Types.Mutable<HttpOptions.Input> | undefined => {
+const httpOptions = (options: StreamOptions): Types.Mutable<HttpOptions> | undefined => {
   const timeout =
     options.timeoutMs !== undefined && options.timeoutMs > 0 ? options.timeoutMs : undefined;
   if (options.headers === undefined && timeout === undefined) return undefined;
-  const http: Types.Mutable<HttpOptions.Input> = {};
+  const http: Types.Mutable<HttpOptions> = {};
   if (options.headers !== undefined) http.headers = options.headers;
   if (timeout !== undefined) http.timeout = timeout;
   return http;
@@ -265,7 +269,7 @@ const cachePolicy = (retention: StreamOptions["cacheRetention"]): CachePolicy | 
 
 /**
  * The Anthropic Messages options this adapter writes (`anthropic-messages.ts`, `Options`). A type alias, not an
- * interface: `providerOptions` is an index-signature record, which only an alias is assignable to.
+ * interface: `native` is an index-signature record, which only an alias is assignable to.
  */
 type AnthropicOptions = {
   thinking?:

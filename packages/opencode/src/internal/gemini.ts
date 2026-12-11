@@ -6,8 +6,8 @@ import * as Predicate from "effect/Predicate";
 import type { ThinkingLevel } from "@effect-durable-harness/core/Message";
 import type { ResolvedModel } from "@effect-durable-harness/core/Models";
 
-/** The opencode protocol id of the Gemini API and of Vertex Gemini. */
-export const GEMINI = "gemini";
+/** The name of the opencode API the Gemini API and Vertex Gemini models are reached through. */
+export const GEMINI = "generate-content";
 
 /** The text for a stream that ends without a finish reason. */
 export const NO_FINISH_REASON = "Google stream ended without a finish reason";

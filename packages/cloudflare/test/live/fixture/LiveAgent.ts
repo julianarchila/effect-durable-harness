@@ -1,4 +1,4 @@
-import { Google } from "@opencode/ai/providers";
+import { google } from "@opencode/ai/providers";
 import * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Extension from "@effect-durable-harness/core/Extension";
 import * as Harness from "@effect-durable-harness/core/Harness";
@@ -19,7 +19,7 @@ const gemini = (apiKey: string): OpencodeModels.OpencodeModel => ({
   provider: "google",
   id: "gemini-3.8-flash",
   api: "opencode-ai:gemini",
-  model: Google.configure({ apiKey }).model("gemini-3.8-flash"),
+  model: google({ apiKey }).model("gemini-3.8-flash"),
   contextWindow: 1_048_576,
   maxTokens: 65_536,
   reasoning: true,

@@ -4,9 +4,9 @@
  *
  * @since 0.0.0
  */
-import type { LanguageModel, LLMClientService } from "@opencode/ai/effect";
-import { ai, LLMClient } from "@opencode/ai/effect";
-import { RequestExecutor } from "@opencode/ai/route";
+import type { AIService, LanguageModel } from "@opencode/ai/effect";
+import { AI, ai } from "@opencode/ai/effect";
+import { RequestExecutor } from "@opencode/ai/internal";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
@@ -24,11 +24,11 @@ import {
 } from "@effect-durable-harness/core/Models";
 import * as Assembler from "./internal/assembler.ts";
 import { payloadMiddleware } from "./internal/payload.ts";
-import { providerMetadataKey, toRequest } from "./internal/request.ts";
+import { metadataKey, toRequest } from "./internal/request.ts";
 
 /**
  * A model the layer serves: the metadata the kernel reads (`ResolvedModel`) and the `@opencode/ai` model that makes
- * the requests, such as `Anthropic.configure({ apiKey }).model("claude-haiku-5-5")`. The metadata is the consumer's:
+ * the requests, such as `anthropic({ apiKey }).model("claude-haiku-5-5")`. The metadata is the consumer's:
  * opencode does not supply prices, windows or thinking levels.
  *
  * **Gotchas**
@@ -62,7 +62,7 @@ export interface OpencodeModel extends ResolvedModel {
  * @since 0.0.0
  */
 export const make = Effect.fnUntraced(function* (models: ReadonlyArray<OpencodeModel>) {
-  const client = yield* LLMClient.Service;
+  const client = yield* AI.Service;
   const find = (provider: string, id: string) =>
     models.find((model) => model.provider === provider && model.id === id);
 
@@ -86,8 +86,8 @@ export const make = Effect.fnUntraced(function* (models: ReadonlyArray<OpencodeM
         const startedAt = yield* Clock.currentTimeMillis;
         const assembler = Assembler.make({
           model,
-          protocol: model.model.route.protocol,
-          metadataKey: providerMetadataKey(model),
+          api: model.model.api.name,
+          metadataKey: metadataKey(model),
           timestamp: startedAt,
         });
         // `onPayload`: the generation's `beforeProviderRequest` hooks replace the body opencode built.
@@ -96,7 +96,7 @@ export const make = Effect.fnUntraced(function* (models: ReadonlyArray<OpencodeM
             ? undefined
             : { http: payloadMiddleware(request.onPayload) };
         return ai.stream(toRequest(model, request), options).pipe(
-          Stream.provideService(LLMClient.Service, client),
+          Stream.provideService(AI.Service, client),
           // The stream contract: a failure ends the stream with a terminal message.
           Stream.catch((error) => Stream.succeed(assembler.failure(error))),
           Stream.mapAccum(() => assembler.start, assembler.step, { onHalt: assembler.finish }),
@@ -122,7 +122,7 @@ export const make = Effect.fnUntraced(function* (models: ReadonlyArray<OpencodeM
     );
   };
 
-  // Deferred responses: `@opencode/ai` 2.2.5 has none for language models, so
+  // Deferred responses: `@opencode/ai` 2.4.6 has none for language models, so
   // this layer declares no `fetchDeferred` or `cancelDeferred`, and a request's `deferred` option is not sent: it
   // streams its answer at once, as a provider without deferred responses does. opencode's  `Generation`;
   // (submit, status, result, cancel, resumable by token) serves only its media routes: images, video, speech,
@@ -141,7 +141,7 @@ const withDuration = (message: AssistantMessage, durationMs: number): AssistantM
  */
 export const layerFromClient = (
   models: ReadonlyArray<OpencodeModel>,
-): Layer.Layer<Models, never, LLMClientService> => Layer.effect(Models, make(models));
+): Layer.Layer<Models, never, AIService> => Layer.effect(Models, make(models));
 
 /**
  * `Models` for the given models, with opencode's client and request executor built in. The consumer provides the
@@ -154,7 +154,4 @@ export const layerFromClient = (
 export const layer = (
   models: ReadonlyArray<OpencodeModel>,
 ): Layer.Layer<Models, never, HttpClient.HttpClient> =>
-  layerFromClient(models).pipe(
-    Layer.provide(LLMClient.layer),
-    Layer.provide(RequestExecutor.layer),
-  );
+  layerFromClient(models).pipe(Layer.provide(AI.layer), Layer.provide(RequestExecutor.layer));

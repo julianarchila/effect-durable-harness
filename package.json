@@ -18,7 +18,7 @@
       "@effect/sql-sqlite-node": "4.1.4",
       "@effect/vitest": "4.1.4",
       "@effect/tsgo": "0.74.1",
-      "@opencode/ai": "2.2.5",
+      "@opencode/ai": "2.4.6",
       "alchemy": "2.0.0-beta.87",
       "@alchemy.run/cloudflare": "2.0.0-beta.87",
       "@alchemy.run/domain": "2.0.0-beta.87",

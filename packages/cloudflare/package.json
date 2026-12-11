@@ -1,6 +1,6 @@
 {
   "name": "@effect-durable-harness/cloudflare",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Cloudflare Durable Object host of @effect-durable-harness/core: @effect-durable-harness/host bound to Cloudflare.DurableObjectState, through Alchemy.",
   "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
   "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",

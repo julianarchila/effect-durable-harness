@@ -1,6 +1,6 @@
 {
   "name": "@effect-durable-harness/host",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "The engine-neutral Durable Object host of @effect-durable-harness/core: the agent inside an Alchemy object, its alarm policy, session socket, views and agent RPC, and the browser clients. Bound to Cloudflare by @effect-durable-harness/cloudflare.",
   "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
   "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",

@@ -19,6 +19,7 @@ import {
 import type { GenerateRequest } from "@effect-durable-harness/core/Models";
 import type { OpencodeModel } from "@effect-durable-harness/opencode/OpencodeModels";
 import { type Canned, geminiStream } from "./support/Http.ts";
+import { googleVertex } from "@opencode/ai/providers";
 import { gemini38, haiku55, run, withGeminiId } from "./support/Models.ts";
 
 const weatherTool: Tool = {
@@ -333,6 +334,96 @@ describe("thinking options", () => {
         },
       );
     }),
+  );
+
+  it.effect("Gemini 3 preview ids keep their level, and a zero budget off without a map", () =>
+    Effect.gen(function* () {
+      const preview = withGeminiId("gemini-3-flash-preview");
+      assert.deepStrictEqual(yield* thinkingConfig(preview, undefined), {
+        thinkingLevel: "low",
+        includeThoughts: false,
+      });
+      assert.deepStrictEqual(yield* thinkingConfig(preview, "high"), {
+        thinkingLevel: "high",
+        includeThoughts: true,
+      });
+      const unmapped = withGeminiId("gemini-3-flash-preview", { thinkingLevelMap: undefined });
+      assert.deepStrictEqual(yield* thinkingConfig(unmapped, undefined), {
+        thinkingBudget: 0,
+        includeThoughts: false,
+      });
+    }),
+  );
+
+  it.effect("Gemini 4 takes a thinking level, up to xhigh, and never a budget", () =>
+    Effect.gen(function* () {
+      // As `gemini-4-hydrogen` is served: thinking cannot be turned off, no `minimal`, and an `xhigh` level.
+      const thinkingLevelMap = { off: null, minimal: null, xhigh: "xhigh", max: null };
+      const hydrogen = withGeminiId("gemini-4-hydrogen", { thinkingLevelMap });
+      const table: ReadonlyArray<readonly [ThinkingLevel | undefined, ThinkingConfig]> = [
+        [undefined, { thinkingLevel: "low", includeThoughts: false }],
+        ["minimal", { thinkingLevel: "low", includeThoughts: true }],
+        ["low", { thinkingLevel: "low", includeThoughts: true }],
+        ["medium", { thinkingLevel: "medium", includeThoughts: true }],
+        ["high", { thinkingLevel: "high", includeThoughts: true }],
+        ["xhigh", { thinkingLevel: "xhigh", includeThoughts: true }],
+        ["max", { thinkingLevel: "xhigh", includeThoughts: true }],
+      ];
+      for (const [level, expected] of table) {
+        assert.deepStrictEqual(yield* thinkingConfig(hydrogen, level), expected, String(level));
+      }
+      // On Vertex Express Mode, and under a `models/` or `publishers/google/models/` prefix.
+      const vertex: OpencodeModel = {
+        ...hydrogen,
+        provider: "google-vertex",
+        model: googleVertex({ apiKey: "test-key" }).model("gemini-4-hydrogen"),
+      };
+      assert.deepStrictEqual(yield* thinkingConfig(vertex, "low"), {
+        thinkingLevel: "low",
+        includeThoughts: true,
+      });
+      for (const id of ["models/gemini-4-hydrogen", "publishers/google/models/gemini-4-hydrogen"]) {
+        assert.deepStrictEqual(
+          yield* thinkingConfig(withGeminiId(id, { thinkingLevelMap }), "low"),
+          { thinkingLevel: "low", includeThoughts: true },
+          id,
+        );
+      }
+    }),
+  );
+
+  it.effect("Gemini 4 without a map: off hides the thoughts and sends no budget", () =>
+    Effect.gen(function* () {
+      const unmapped = withGeminiId("gemini-4-hydrogen", { thinkingLevelMap: undefined });
+      assert.deepStrictEqual(yield* thinkingConfig(unmapped, undefined), {
+        includeThoughts: false,
+      });
+      assert.deepStrictEqual(yield* thinkingConfig(unmapped, "low"), {
+        thinkingLevel: "low",
+        includeThoughts: true,
+      });
+    }),
+  );
+
+  it.effect(
+    "a later Gemini, or a -latest alias, takes a level; prefixed 2.5 ids keep a budget",
+    () =>
+      Effect.gen(function* () {
+        for (const id of ["gemini-5-flash", "gemini-pro-latest", "gemini-flash-latest"]) {
+          assert.deepStrictEqual(
+            yield* thinkingConfig(withGeminiId(id), "medium"),
+            { thinkingLevel: "medium", includeThoughts: true },
+            id,
+          );
+        }
+        assert.deepStrictEqual(
+          yield* thinkingConfig(
+            withGeminiId("models/gemini-2.5-flash", { thinkingLevelMap: undefined }),
+            "low",
+          ),
+          { thinkingBudget: 2048, includeThoughts: true },
+        );
+      }),
   );
 
   it.effect("a model without reasoning sends no thinking options", () =>

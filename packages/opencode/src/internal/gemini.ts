@@ -37,7 +37,7 @@ export type ThinkingConfig = {
   thinkingBudget?: number;
 };
 
-type GoogleLevel = "minimal" | "low" | "medium" | "high";
+type GoogleLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
 
 /**
  * The thinking options for a request, or none for a model without reasoning.
@@ -59,22 +59,46 @@ export const thinkingConfig = (
     : { includeThoughts: true, thinkingBudget: thinkingBudget(model.id, resolved) };
 };
 
-/** The thinking options of a request with thinking off. */
+/**
+ * The thinking options of a request with thinking off. A model that cannot turn thinking off asks for the level its map
+ * falls back to. Without one, Gemini 2.5 and 3 take a zero budget; a later Gemini refuses any budget, so its request
+ * only hides the thoughts.
+ */
 const disabledThinkingConfig = (model: ResolvedModel): ThinkingConfig => {
   if (!usesThinkingLevel(model.id)) return { includeThoughts: false, thinkingBudget: 0 };
   const fallback = clampThinkingLevel(model, "off");
-  if (fallback === "off") return { includeThoughts: false, thinkingBudget: 0 };
-  return { includeThoughts: false, thinkingLevel: resolveGoogleLevel(model, fallback) };
+  if (fallback !== "off")
+    return { includeThoughts: false, thinkingLevel: resolveGoogleLevel(model, fallback) };
+  return acceptsThinkingBudget(model.id)
+    ? { includeThoughts: false, thinkingBudget: 0 }
+    : { includeThoughts: false };
 };
 
-/** Gemini 3 takes a level, Gemini 2.5 a token budget. */
-const usesThinkingLevel = (modelId: string): boolean => {
+/** The model name without a `models/` or `publishers/google/models/` prefix, in lower case. */
+const modelName = (modelId: string): string => {
   const id = modelId.toLowerCase();
+  return id.slice(id.lastIndexOf("/") + 1);
+};
+
+/**
+ * Gemini 1 and 2 take a token budget; Gemma 4 and every later Gemini, the `-latest` aliases included, take a level.
+ * A future Gemini family therefore takes a level too.
+ */
+const usesThinkingLevel = (modelId: string): boolean => {
+  const id = modelName(modelId);
+  if (/^gemma-?4/.test(id)) return true;
+  if (/^gemini-[12](?:\.\d+)?-/.test(id)) return false;
+  return id.startsWith("gemini-");
+};
+
+/** Whether a level model also takes a budget: Gemini 3, its `-latest` aliases and Gemma 4 do; Gemini 4 refuses one. */
+const acceptsThinkingBudget = (modelId: string): boolean => {
+  const id = modelName(modelId);
   return (
-    /gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
+    /^gemini-3(?:\.\d+)?-/.test(id) ||
     id === "gemini-flash-latest" ||
     id === "gemini-flash-lite-latest" ||
-    /gemma-?4/.test(id)
+    /^gemma-?4/.test(id)
   );
 };
 
@@ -90,6 +114,7 @@ const resolveGoogleLevel = (model: ResolvedModel, level: ThinkingLevel): GoogleL
     case "low":
     case "medium":
     case "high":
+    case "xhigh":
       return resolved;
     default:
       throw new Error(
@@ -98,14 +123,17 @@ const resolveGoogleLevel = (model: ResolvedModel, level: ThinkingLevel): GoogleL
   }
 };
 
-/** The token budget of a thinking level on a Gemini 2.5 model, without per-request custom budgets. */
+/**
+ * The token budget of a thinking level on a Gemini 2.5 model, without per-request custom budgets. Gemini 2.5 has no
+ * `xhigh`: a map that leads there gets the model's largest budget. Any other model thinks dynamically (-1).
+ */
 const thinkingBudget = (modelId: string, level: GoogleLevel): number => {
   if (modelId.includes("2.5-pro"))
-    return { minimal: 128, low: 2048, medium: 8192, high: 32768 }[level];
+    return { minimal: 128, low: 2048, medium: 8192, high: 32768, xhigh: 32768 }[level];
   if (modelId.includes("2.5-flash-lite"))
-    return { minimal: 512, low: 2048, medium: 8192, high: 24576 }[level];
+    return { minimal: 512, low: 2048, medium: 8192, high: 24576, xhigh: 24576 }[level];
   if (modelId.includes("2.5-flash"))
-    return { minimal: 128, low: 2048, medium: 8192, high: 24576 }[level];
+    return { minimal: 128, low: 2048, medium: 8192, high: 24576, xhigh: 24576 }[level];
   return -1;
 };
 

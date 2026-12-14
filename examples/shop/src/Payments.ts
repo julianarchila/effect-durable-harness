@@ -12,8 +12,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { PaymentGateway } from "../../payments/PaymentGateway.ts";
-import { RefundReceipt } from "../../protocol.ts";
+import { PaymentGateway } from "./PaymentGateway.ts";
+import { RefundReceipt } from "./protocol.ts";
 
 /** The gateway refused the refund or did not answer in time; retrying under the same key is safe. */
 export class PaymentFailed extends Schema.TaggedError<PaymentFailed>()("PaymentFailed", {
@@ -34,7 +34,7 @@ export class Payments extends Context.Service<
       request: RefundRequest,
     ) => Effect.Effect<typeof RefundReceipt.Type, PaymentFailed>;
   }
->()("@effect-durable-harness/example-cloudflare-support/server/services/Payments") {}
+>()("@effect-durable-harness/example-shop/Payments") {}
 
 export const PaymentsLive = Layer.effect(
   Payments,

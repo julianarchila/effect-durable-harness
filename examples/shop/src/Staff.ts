@@ -9,7 +9,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { ShopDb } from "../../infra.ts";
+import { ShopDb } from "./infra.ts";
 
 /** No staff member with that email. Crosses RPC: `SupportSession` lists it in its `errors`. */
 export class StaffNotFound extends Schema.TaggedError<StaffNotFound>()("StaffNotFound", {
@@ -45,7 +45,7 @@ export class Staff extends Context.Service<
     readonly byEmail: (email: string) => Effect.Effect<StaffMember, StaffNotFound>;
     readonly escalations: (ticketId: string) => Effect.Effect<ReadonlyArray<Escalation>>;
   }
->()("@effect-durable-harness/example-cloudflare-support/server/services/Staff") {}
+>()("@effect-durable-harness/example-shop/Staff") {}
 
 export const StaffLive = Layer.effect(
   Staff,

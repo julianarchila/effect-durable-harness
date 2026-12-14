@@ -10,7 +10,9 @@
 import * as Alchemy from "alchemy";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
-import PaymentGatewayLive, { PaymentGateway } from "./src/payments/PaymentGateway.ts";
+import PaymentGatewayLive, {
+  PaymentGateway,
+} from "@effect-durable-harness/example-shop/PaymentGateway";
 import Api from "./src/server/Api.ts";
 
 export default Alchemy.Stack(

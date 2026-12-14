@@ -15,7 +15,8 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { type OpenTicket, type RefundPolicy, RefundLedger, TicketStatus } from "../src/protocol.ts";
+import { type RefundPolicy, RefundLedger } from "@effect-durable-harness/example-shop/protocol";
+import { type OpenTicket, TicketStatus } from "../src/protocol.ts";
 
 const base = (url: string) => url.replace(/\/+$/, "");
 

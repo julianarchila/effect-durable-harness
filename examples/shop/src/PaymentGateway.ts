@@ -13,7 +13,7 @@ import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { PaymentsDb } from "../infra.ts";
+import { PaymentsDb } from "./infra.ts";
 
 const RefundRequest = Schema.Struct({ chargeId: Schema.String, amountCents: Schema.Number });
 

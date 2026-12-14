@@ -6,8 +6,8 @@ A support agent for a small shop, one `SupportSession` Durable Object per ticket
 
 | Pattern                        | Where                                 | How                                                                                                                                                                                                                                                |
 | ------------------------------ | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Services on Alchemy bindings   | `src/server/services/`                | `Orders` and `Staff` on D1, `Policies` and `CustomerAuth` on KV, `Payments` on a service binding. Each binds its resource in its Layer, once per isolate, and calls it with `Host.withRuntimeContext`.                                             |
-| Handlers that request services | `src/server/agent/support.live.ts`    | `RefundOrderLive` yields `Orders`, `Payments` and `Policies`; the requirements bubble up to `SupportSessionLive`, which provides them with `Layer.provide`.                                                                                        |
+| Services on Alchemy bindings   | `examples/shop/src/`                  | `Orders` and `Staff` on D1, `Policies` and `CustomerAuth` on KV, `Payments` on a service binding. Each binds its resource in its Layer, once per isolate, and calls it with `Host.withRuntimeContext`.                                             |
+| Handlers that request services | `examples/shop/src/SupportLive.ts`    | `RefundOrderLive` yields `Orders`, `Payments` and `Policies`; the requirements bubble up to `SupportSessionLive`, which provides them with `Layer.provide`.                                                                                        |
 | An external effect, once       | `refund_order`                        | `replay: "unsafe"`, and the gateway refunds once per `call.key("refund")`.                                                                                                                                                                         |
 | A durable side task            | `escalate` and `support.notify-staff` | One commit marks the ticket escalated and creates the task; the task pages the on-call person in D1 under `run.key("page")`, retried across restarts.                                                                                              |
 | The object as Alchemy's class  | `src/server/SupportSession.ts`        | The class is typed by the hand-written `SupportMethods`. `Host.agent` runs in the isolate phase; in the instance phase, `yield* agent.start`, then `return host.methods<SupportMethods>({ … })` with the methods inline; `alarm` stays the host's. |
@@ -26,14 +26,16 @@ A support agent for a small shop, one `SupportSession` Durable Object per ticket
   - `POST /tickets/:id/handoff` with `{ email }`: a person takes the ticket; `404` for unknown staff.
   - `POST /tickets/:id/crash`: resets the object, only with `SUPPORT_ALLOW_CRASH=true`.
 - `src/server/SupportSession.ts`: the object, its socket and its methods.
-- `src/server/agent/`: the contract (`support.ts`) and the handlers (`support.live.ts`).
-- `src/server/services/`: the shop's services.
-- `src/payments/PaymentGateway.ts`: the external payment API, a second Worker with its own D1 database.
+- `src/server/agent/support.ts`: the harness, which takes the shop's `Support` extension.
+- [`examples/shop`](../shop) (`@effect-durable-harness/example-shop`), shared with [`cloudflare-discord`](../cloudflare-discord):
+  - `src/Support.ts`: the extension: the `Ticket` document, the tools `list_orders`, `lookup_order`, `refund_order` and `escalate`, and the `support.notify-staff` task. `src/SupportLive.ts`: their handlers.
+  - `src/Orders.ts`, `Payments.ts`, `Policies.ts`, `Staff.ts`: the shop's services.
+  - `src/PaymentGateway.ts`: the external payment API, a second Worker with its own D1 database.
   - `POST /refunds` with an `Idempotency-Key` header: `201` for a new key, `200` with the first refund for a known one.
   - `GET /refunds/:chargeId`: the charge's refunds.
-- `migrations/shop`, `migrations/payments`: the two databases, with sample orders and staff.
+  - `migrations/shop`, `migrations/payments`: the two databases, with sample orders and staff.
 
-The fake model the tests use (`src/server/models.ts`) answers `where is order <id>`, `refund <id> <cents>` and any message with `human` by calling the matching tool.
+The fake model the tests use (`src/server/models.ts`) answers `where is order <id>`, `refund <id> <cents>`, `my <item>` (`list_orders`, then the one order that names the item) and any message with `human` by calling the matching tool.
 
 ## Configuration
 

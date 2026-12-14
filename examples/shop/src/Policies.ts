@@ -9,8 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Settings } from "../../infra.ts";
-import { RefundPolicy } from "../../protocol.ts";
+import { Settings } from "./infra.ts";
+import { RefundPolicy } from "./protocol.ts";
 
 export const DEFAULT_REFUND_POLICY: RefundPolicy = { windowDays: 30, maxAgentCents: 10_000 };
 
@@ -22,7 +22,7 @@ export class Policies extends Context.Service<
     readonly refund: Effect.Effect<RefundPolicy>;
     readonly setRefund: (policy: RefundPolicy) => Effect.Effect<void>;
   }
->()("@effect-durable-harness/example-cloudflare-support/server/services/Policies") {}
+>()("@effect-durable-harness/example-shop/Policies") {}
 
 export const PoliciesLive = Layer.effect(
   Policies,

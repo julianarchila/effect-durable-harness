@@ -1,18 +1,19 @@
 /**
  * The handlers of every tool and task `SupportHarness` declares. Each requests the shop's services with `yield*`
- * when its Layer is built, once per isolate; their requirements bubble up to `SupportSessionLive`, which provides
+ * when its Layer is built, once per isolate; their requirements bubble up to the app that hosts the agent, which provides
  * them. A missing handler stays in the agent's requirements and fails to compile there.
  */
 import * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { Orders } from "../services/Orders.ts";
-import { Payments } from "../services/Payments.ts";
-import { Policies } from "../services/Policies.ts";
-import { Staff } from "../services/Staff.ts";
-import { Escalate, LookupOrder, NotifyStaff, RefundOrder, Ticket } from "./support.ts";
+import { Orders } from "./Orders.ts";
+import { Payments } from "./Payments.ts";
+import { Policies } from "./Policies.ts";
+import { Staff } from "./Staff.ts";
+import { Escalate, ListOrders, LookupOrder, NotifyStaff, RefundOrder, Ticket } from "./Support.ts";
 
 /** The ticket's ID and customer, read in a commit that writes nothing. */
 const ticketOf = (call: AgentTool.Call) =>
@@ -22,6 +23,31 @@ const ticketOf = (call: AgentTool.Call) =>
       customerId: ticket.customerId ?? "",
     })),
   );
+
+// Read-only: a rerun reads again. Without a customer, the model is told to ask who they are.
+const ListOrdersLive = ListOrders.toLayer(
+  Effect.gen(function* () {
+    const orders = yield* Orders;
+    return (_parameters, call) =>
+      Effect.gen(function* () {
+        const ticket = yield* ticketOf(call);
+        if (ticket.customerId === "") {
+          return AgentTool.text("no customer yet: ask who the customer is first");
+        }
+        const found = yield* orders.listFor(ticket.customerId);
+        if (found.length === 0) return AgentTool.text(`${ticket.customerId} has no orders`);
+        return AgentTool.text(
+          found
+            .map(
+              (order) =>
+                `${order.id}: ${order.item}, ${order.status}, total ${order.totalCents} cents, ` +
+                `refunded ${order.refundedCents}, placed ${DateTime.formatIsoDate(DateTime.makeUnsafe(order.placedAt))}`,
+            )
+            .join("\n"),
+        );
+      });
+  }),
+);
 
 const LookupOrderLive = LookupOrder.toLayer(
   Effect.gen(function* () {
@@ -119,6 +145,7 @@ const NotifyStaffLive = NotifyStaff.toLayer(
 );
 
 export const SupportHandlers = Layer.mergeAll(
+  ListOrdersLive,
   LookupOrderLive,
   RefundOrderLive,
   EscalateLive,

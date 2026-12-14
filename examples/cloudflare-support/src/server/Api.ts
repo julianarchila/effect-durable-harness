@@ -11,6 +11,8 @@
  * - `POST /tickets/:id/crash`: resets the object, as an eviction does (`SUPPORT_ALLOW_CRASH=true` only).
  */
 import { compatibility } from "@effect-durable-harness/cloudflare";
+import { Policies, PoliciesLive } from "@effect-durable-harness/example-shop/Policies";
+import { RefundPolicy } from "@effect-durable-harness/example-shop/protocol";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,9 +20,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { HandOff, IssueToken, OpenTicket, RefundPolicy } from "../protocol.ts";
+import { HandOff, IssueToken, OpenTicket } from "../protocol.ts";
 import { CustomerAuth, CustomerAuthLive } from "./services/CustomerAuth.ts";
-import { Policies, PoliciesLive } from "./services/Policies.ts";
 import { SupportSession, SupportSessionLive } from "./SupportSession.ts";
 
 const tokenRoute = /^\/customers\/([^/]+)\/tokens$/u;

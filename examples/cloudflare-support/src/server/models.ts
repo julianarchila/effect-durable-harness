@@ -58,10 +58,12 @@ const gemini = (apiKey: string): OpencodeModels.OpencodeModel => ({
  *
  * - `where is order <id>` calls `lookup_order`;
  * - `refund <id> <cents>` calls `refund_order`;
+ * - `my <item>` anywhere (`my keyboard arrived broken`) calls `list_orders`;
  * - `human` anywhere calls `escalate`;
  * - anything else gets `support: <text>`.
  *
- * On a tool result it answers `<tool>: <result>`.
+ * On a tool result it answers `<tool>: <result>`; for `list_orders`, with the one order whose line names the
+ * described item, when exactly one does.
  */
 const fakeModel = Layer.unwrap(
   Effect.sync(() => {
@@ -70,7 +72,15 @@ const fakeModel = Layer.unwrap(
       Effect.sync(() => {
         faux.appendResponses([respond]);
         const last = request.messages.findLast((message) => message.role !== "system");
-        if (last?.role === "toolResult") return FauxModel.text(`${last.toolName}: ${textOf(last)}`);
+        if (last?.role === "toolResult") {
+          // A described order is the listed one whose line names the item: "my keyboard" finds the keyboard.
+          if (last.toolName === "list_orders") {
+            return FauxModel.text(
+              `list_orders: ${pickOrder(textOf(last), describedItem(request.messages))}`,
+            );
+          }
+          return FauxModel.text(`${last.toolName}: ${textOf(last)}`);
+        }
         const text = textOf(last)
           .replace(/^\[[^\]]*\] /u, "")
           .trim();
@@ -84,6 +94,7 @@ const fakeModel = Layer.unwrap(
             amountCents: Number(refund[2]),
           });
         }
+        if (DESCRIBED.test(text)) return FauxModel.toolCall("list_orders", {});
         if (/\bhuman\b/u.test(text)) return FauxModel.toolCall("escalate", { reason: text });
         return FauxModel.text(`support: ${text}`);
       });
@@ -91,6 +102,22 @@ const fakeModel = Layer.unwrap(
     return faux.layer;
   }),
 );
+
+/** "my keyboard arrived broken": an order described by its item, not its ID. */
+const DESCRIBED = /\bmy (\p{L}+)/u;
+
+/** The item the last user message describes, if it describes one. */
+const describedItem = (messages: ReadonlyArray<Message>): string | undefined => {
+  const user = messages.findLast((message) => message.role === "user");
+  return DESCRIBED.exec(textOf(user).split("\n").at(-1) ?? "")?.[1]?.toLowerCase();
+};
+
+/** The one listed order that names `item`; the whole list when none or several do. */
+const pickOrder = (list: string, item: string | undefined): string => {
+  if (item === undefined) return list;
+  const matches = list.split("\n").filter((line) => line.toLowerCase().includes(item));
+  return matches.length === 1 ? (matches[0] ?? list) : list;
+};
 
 const textOf = (message: Message | undefined): string => {
   if (message === undefined || message.role === "system") return "";

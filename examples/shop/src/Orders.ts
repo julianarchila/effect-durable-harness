@@ -8,8 +8,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { ShopDb } from "../../infra.ts";
-import type { Order } from "../../protocol.ts";
+import { ShopDb } from "./infra.ts";
+import type { Order } from "./protocol.ts";
 
 /** No order with that ID, or not the ticket's customer's. */
 export class OrderNotFound extends Schema.TaggedError<OrderNotFound>()("OrderNotFound", {
@@ -32,10 +32,12 @@ export class Orders extends Context.Service<
   {
     /** The customer's order `orderId`. */
     readonly find: (customerId: string, orderId: string) => Effect.Effect<Order, OrderNotFound>;
+    /** The customer's orders, newest first. */
+    readonly listFor: (customerId: string) => Effect.Effect<ReadonlyArray<Order>>;
     /** Records a refund the gateway made; adding the same refund twice is the caller's to avoid. */
     readonly recordRefund: (orderId: string, amountCents: number) => Effect.Effect<void>;
   }
->()("@effect-durable-harness/example-cloudflare-support/server/services/Orders") {}
+>()("@effect-durable-harness/example-shop/Orders") {}
 
 export const OrdersLive = Layer.effect(
   Orders,
@@ -55,6 +57,16 @@ export const OrdersLive = Layer.effect(
               : Effect.succeed(toOrder(row)),
           ),
           Effect.withSpan("Orders.find", { attributes: { "shop.order.id": orderId } }),
+        ),
+      listFor: (customerId) =>
+        Host.withRuntimeContext(
+          db
+            .prepare("SELECT * FROM orders WHERE customer_id = ? ORDER BY placed_at DESC, id")
+            .bind(customerId)
+            .all<OrderRow>(),
+        ).pipe(
+          Effect.map((rows) => rows.results.map(toOrder)),
+          Effect.withSpan("Orders.listFor"),
         ),
       recordRefund: (orderId, amountCents) =>
         Host.withRuntimeContext(

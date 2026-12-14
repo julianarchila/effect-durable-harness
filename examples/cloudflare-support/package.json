@@ -16,6 +16,7 @@
     "@alchemy.run/frontend-frameworks": "catalog:",
     "@effect-durable-harness/cloudflare": "workspace:*",
     "@effect-durable-harness/core": "workspace:*",
+    "@effect-durable-harness/example-shop": "workspace:*",
     "@effect-durable-harness/host": "workspace:*",
     "@effect-durable-harness/opencode": "workspace:*",
     "@opencode/ai": "catalog:",

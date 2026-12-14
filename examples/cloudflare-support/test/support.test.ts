@@ -64,6 +64,23 @@ test(
 );
 
 test(
+  "an order the customer describes is found among theirs, without its ID",
+  Effect.gen(function* () {
+    const { api } = yield* stack;
+    const id = ticketId("describe");
+    yield* openTicket(api, {
+      ticketId: id,
+      customerId: "c-ada",
+      message: "my keyboard arrived broken",
+    });
+    const current = yield* eventually(status(api, id), answered);
+    expect(current.transcript.at(-1)).toMatch(
+      /^assistant: list_orders: o-1001: Mechanical keyboard, shipped, total 12900 cents, refunded \d+, placed \d{4}-\d{2}-\d{2}$/u,
+    );
+  }),
+);
+
+test(
   "another customer's order is not found",
   Effect.gen(function* () {
     const { api } = yield* stack;

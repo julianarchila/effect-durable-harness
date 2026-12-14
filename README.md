@@ -126,6 +126,7 @@ export const SessionLive = Session.make(
 - [`examples/cloudflare-chat`](./examples/cloudflare-chat): a multiplayer chat with a React app, one `Session` object per chat. Start here.
 - [`examples/cloudflare-followup`](./examples/cloudflare-followup): an assistant that replies through an external webhook and sends a follow-up after hours of silence.
 - [`examples/cloudflare-support`](./examples/cloudflare-support): a support agent whose tools use D1, KV and a second Worker. The reference for composing an object with `Host.agent`.
+- [`examples/cloudflare-discord`](./examples/cloudflare-discord): a Discord bot you talk to over the Gateway, one object per channel, thread or DM. It has the shop's support tools, opens ticket threads, and sets reminders that sleep durably.
 - [`examples/rivet-chat`](./examples/rivet-chat): the chat example on Rivet.
 
 Each example's tests run in workerd with a fake model, so they need no API key.

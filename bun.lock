@@ -45,6 +45,30 @@
         "vitest": "catalog:",
       },
     },
+    "examples/cloudflare-discord": {
+      "name": "@effect-durable-harness/example-cloudflare-discord",
+      "version": "0.0.0",
+      "dependencies": {
+        "@alchemy.run/cloudflare": "catalog:",
+        "@alchemy.run/domain": "catalog:",
+        "@alchemy.run/frontend-frameworks": "catalog:",
+        "@effect-durable-harness/cloudflare": "workspace:*",
+        "@effect-durable-harness/core": "workspace:*",
+        "@effect-durable-harness/example-shop": "workspace:*",
+        "@effect-durable-harness/host": "workspace:*",
+        "@effect-durable-harness/opencode": "workspace:*",
+        "@opencode/ai": "catalog:",
+        "alchemy": "catalog:",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@alchemy.run/test": "catalog:",
+        "@cloudflare/workers-types": "catalog:",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:",
+      },
+    },
     "examples/cloudflare-followup": {
       "name": "@effect-durable-harness/example-cloudflare-followup",
       "version": "0.0.0",
@@ -77,6 +101,7 @@
         "@alchemy.run/frontend-frameworks": "catalog:",
         "@effect-durable-harness/cloudflare": "workspace:*",
         "@effect-durable-harness/core": "workspace:*",
+        "@effect-durable-harness/example-shop": "workspace:*",
         "@effect-durable-harness/host": "workspace:*",
         "@effect-durable-harness/opencode": "workspace:*",
         "@opencode/ai": "catalog:",
@@ -120,6 +145,22 @@
         "@vitejs/plugin-react": "catalog:",
         "typescript": "catalog:",
         "vite": "catalog:",
+      },
+    },
+    "examples/shop": {
+      "name": "@effect-durable-harness/example-shop",
+      "version": "0.0.0",
+      "dependencies": {
+        "@alchemy.run/cloudflare": "catalog:",
+        "@effect-durable-harness/cloudflare": "workspace:*",
+        "@effect-durable-harness/core": "workspace:*",
+        "alchemy": "catalog:",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@cloudflare/workers-types": "catalog:",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
       },
     },
     "packages/cloudflare": {
@@ -482,11 +523,15 @@
 
     "@effect-durable-harness/example-cloudflare-chat": ["@effect-durable-harness/example-cloudflare-chat@workspace:examples/cloudflare-chat"],
 
+    "@effect-durable-harness/example-cloudflare-discord": ["@effect-durable-harness/example-cloudflare-discord@workspace:examples/cloudflare-discord"],
+
     "@effect-durable-harness/example-cloudflare-followup": ["@effect-durable-harness/example-cloudflare-followup@workspace:examples/cloudflare-followup"],
 
     "@effect-durable-harness/example-cloudflare-support": ["@effect-durable-harness/example-cloudflare-support@workspace:examples/cloudflare-support"],
 
     "@effect-durable-harness/example-rivet-chat": ["@effect-durable-harness/example-rivet-chat@workspace:examples/rivet-chat"],
+
+    "@effect-durable-harness/example-shop": ["@effect-durable-harness/example-shop@workspace:examples/shop"],
 
     "@effect-durable-harness/host": ["@effect-durable-harness/host@workspace:packages/host"],
 

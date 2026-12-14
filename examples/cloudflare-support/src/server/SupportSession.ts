@@ -10,6 +10,10 @@
  * - The session socket authorizes customers with a token from KV (`CustomerAuth`), in `accept`.
  */
 import * as Host from "@effect-durable-harness/cloudflare/Host";
+import { OrdersLive } from "@effect-durable-harness/example-shop/Orders";
+import { PaymentsLive } from "@effect-durable-harness/example-shop/Payments";
+import { PoliciesLive } from "@effect-durable-harness/example-shop/Policies";
+import { Staff, StaffLive, StaffNotFound } from "@effect-durable-harness/example-shop/Staff";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -19,14 +23,11 @@ import * as Predicate from "effect/Predicate";
 import * as Stream from "effect/Stream";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import { Customer, type OpenTicket, type TicketStatus } from "../protocol.ts";
-import { SupportHarness, SupportModel, Ticket, supportAgent } from "./agent/support.ts";
-import { SupportHandlers } from "./agent/support.live.ts";
+import { Ticket } from "@effect-durable-harness/example-shop/Support";
+import { SupportHandlers } from "@effect-durable-harness/example-shop/SupportLive";
+import { SupportHarness, SupportModel, supportAgent } from "./agent/support.ts";
 import { ModelsLive } from "./models.ts";
 import { CustomerAuth, CustomerAuthLive } from "./services/CustomerAuth.ts";
-import { OrdersLive } from "./services/Orders.ts";
-import { PaymentsLive } from "./services/Payments.ts";
-import { PoliciesLive } from "./services/Policies.ts";
-import { Staff, StaffLive, StaffNotFound } from "./services/Staff.ts";
 
 const SupportAgent = SupportHarness.layer({
   defaults: { agent: Effect.map(Effect.service(SupportModel), (model) => supportAgent(model.ref)) },

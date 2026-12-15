@@ -4,7 +4,7 @@
  * `bun run --cwd packages/opencode test:live`, never in `test`, and is skipped without `ANTHROPIC_API_KEY`.
  */
 import { assert, describe, it } from "@effect/vitest";
-import { Anthropic } from "@opencode/ai/providers";
+import { anthropic } from "@opencode/ai/providers";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
@@ -43,7 +43,7 @@ describe.skipIf(apiKey === undefined)("live turn (claude-haiku-5-5)", () => {
       Effect.gen(function* () {
         const model: OpencodeModels.OpencodeModel = {
           ...haiku55,
-          model: Anthropic.configure({ apiKey: apiKey ?? "" }).model(haiku55.id),
+          model: anthropic({ apiKey: apiKey ?? "" }).model(haiku55.id),
         };
         const { terminal } = yield* collect(model, { messages, options: {} }).pipe(
           Effect.provide(OpencodeModels.layer([model]).pipe(Layer.provide(FetchHttpClient.layer))),

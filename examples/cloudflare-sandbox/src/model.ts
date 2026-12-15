@@ -6,7 +6,7 @@ import type { Message } from "@effect-durable-harness/core/Message";
 import type { ModelRef, Models } from "@effect-durable-harness/core/Models";
 import * as FauxModel from "@effect-durable-harness/core/testing/FauxModel";
 import * as OpencodeModels from "@effect-durable-harness/opencode/OpencodeModels";
-import { Google } from "@opencode/ai/providers";
+import { google } from "@opencode/ai/providers";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -46,7 +46,7 @@ const gemini = (apiKey: string): OpencodeModels.OpencodeModel => ({
   provider: GEMINI.provider,
   id: GEMINI.modelId,
   api: "opencode-ai:gemini",
-  model: Google.configure({ apiKey }).model(GEMINI.modelId),
+  model: google({ apiKey }).model(GEMINI.modelId),
   contextWindow: 1_048_576,
   maxTokens: 65_536,
   reasoning: true,

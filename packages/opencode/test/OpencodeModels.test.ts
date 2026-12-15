@@ -5,7 +5,7 @@
  * `Models.stream` aborts by interruption and leaves the `aborted` message to the kernel.
  */
 import { assert, describe, it } from "@effect/vitest";
-import { AIError, LLMEvent, ProviderInternalError } from "@opencode/ai/effect";
+import { AIError, ProviderInternalError, StreamEvent } from "@opencode/ai/effect";
 import { TestLLM } from "@opencode/ai/testing";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -75,10 +75,10 @@ describe("stream over TestLLM", () => {
         const test = yield* TestLLM.Test;
         yield* test.push(
           TestLLM.toolCalls(
-            LLMEvent.reasoningStart({ id: "r0" }),
-            LLMEvent.reasoningDelta({ id: "r0", text: "Check the weather first." }),
-            LLMEvent.reasoningEnd({ id: "r0", providerMetadata: signed }),
-            LLMEvent.toolCall({ id: "call_1", name: "get_weather", input: { city: "Bogotá" } }),
+            StreamEvent.reasoningStart({ id: "r0" }),
+            StreamEvent.reasoningDelta({ id: "r0", text: "Check the weather first." }),
+            StreamEvent.reasoningEnd({ id: "r0", native: signed }),
+            StreamEvent.toolCall({ id: "call_1", name: "get_weather", input: { city: "Bogotá" } }),
           ),
           TestLLM.text("Light rain, 14 °C.", "t0"),
         );
@@ -113,7 +113,7 @@ describe("stream over TestLLM", () => {
         assert.deepInclude(assistant.content[0], {
           type: "reasoning",
           text: "Check the weather first.",
-          providerMetadata: signed,
+          native: signed,
         });
         const toolMessage = requests[1]!.messages.find((m) => m.role === "tool")!;
         assert.deepInclude(toolMessage.content[0], {
@@ -132,7 +132,7 @@ describe("stream over TestLLM", () => {
         yield* test.push(
           TestLLM.failAfter(
             new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) }),
-            LLMEvent.textDelta({ id: "t0", text: "Partial" }),
+            StreamEvent.textDelta({ id: "t0", text: "Partial" }),
           ),
         );
         const { messages, terminal } = yield* collect(haiku55, { messages: prefix, options: {} });
@@ -149,7 +149,7 @@ describe("stream over TestLLM", () => {
   it.effect("interrupting the stream after the first partial stops the request", () =>
     Effect.gen(function* () {
       const test = yield* TestLLM.Test;
-      yield* test.push(TestLLM.hangAfter(LLMEvent.textDelta({ id: "t0", text: "Partial" })));
+      yield* test.push(TestLLM.hangAfter(StreamEvent.textDelta({ id: "t0", text: "Partial" })));
       const models = yield* Models;
       // The first partial is the third event: start, text_start, text_delta.
       const taken = yield* Stream.runCollect(

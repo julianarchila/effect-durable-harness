@@ -3,7 +3,7 @@
 The `Models` service of `@effect-durable-harness/core`, implemented on [`@opencode/ai`](https://www.npmjs.com/package/@opencode/ai).
 
 ```sh
-npm install @effect-durable-harness/opencode @opencode/ai@2.2.5 effect
+npm install @effect-durable-harness/opencode @opencode/ai@2.4.6 effect
 ```
 
 ## Example
@@ -12,7 +12,7 @@ npm install @effect-durable-harness/opencode @opencode/ai@2.2.5 effect
 
 ```ts
 import * as OpencodeModels from "@effect-durable-harness/opencode/OpencodeModels";
-import { Google } from "@opencode/ai/providers";
+import { google } from "@opencode/ai/providers";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 
@@ -20,7 +20,7 @@ const gemini = (apiKey: string): OpencodeModels.OpencodeModel => ({
   provider: "google",
   id: "gemini-3.8-flash",
   api: "opencode-ai:gemini",
-  model: Google.configure({ apiKey }).model("gemini-3.8-flash"),
+  model: google({ apiKey }).model("gemini-3.8-flash"),
   contextWindow: 1_048_576,
   maxTokens: 65_536,
   reasoning: true,

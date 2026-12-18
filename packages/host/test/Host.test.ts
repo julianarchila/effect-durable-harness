@@ -328,16 +328,18 @@ describe("Host", () => {
       }),
   );
 
-  it.effect("an object whose telemetry fails to build still starts, and traces into each event's", () =>
-    Effect.gen(function* () {
-      const world = yield* makeWorld();
-      const scope = yield* Scope.make();
-      const instance = yield* start(world, scope, {
-        telemetry: Layer.effectDiscard(Effect.die("no exporter")),
-      });
-      yield* finish(instance.harness, yield* createHold(instance.harness, 100));
-      yield* Scope.close(scope, Exit.void);
-    }),
+  it.effect(
+    "an object whose telemetry fails to build still starts, and traces into each event's",
+    () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld();
+        const scope = yield* Scope.make();
+        const instance = yield* start(world, scope, {
+          telemetry: Layer.effectDiscard(Effect.die("no exporter")),
+        });
+        yield* finish(instance.harness, yield* createHold(instance.harness, 100));
+        yield* Scope.close(scope, Exit.void);
+      }),
   );
 
   it.effect("the instance is held in memory while work is active, and let go once it is not", () =>

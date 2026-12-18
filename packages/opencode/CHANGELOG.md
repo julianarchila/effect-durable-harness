@@ -1,5 +1,12 @@
 # @effect-durable-harness/opencode
 
+## 0.3.0
+
+### Patch Changes
+
+- Updated dependencies [0586bff]
+  - @effect-durable-harness/core@0.3.0
+
 ## 0.2.1
 
 ### Patch Changes

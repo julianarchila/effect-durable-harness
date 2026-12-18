@@ -1,0 +1,38 @@
+{
+  "name": "@effect-durable-harness/sandbox-cloudflare",
+  "version": "0.0.0",
+  "private": true,
+  "description": "@effect-durable-harness/sandbox on Cloudflare Containers, through Alchemy.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./*": {
+      "types": "./src/*.ts",
+      "import": "./src/*.ts"
+    },
+    "./internal/*": null
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "echo 'tested in examples/cloudflare-sandbox (local workerd and Docker)'"
+  },
+  "dependencies": {
+    "@effect-durable-harness/cloudflare": "workspace:*",
+    "@effect-durable-harness/core": "workspace:*",
+    "@effect-durable-harness/sandbox": "workspace:*"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "@types/bun": "catalog:",
+    "alchemy": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:"
+  },
+  "peerDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "^4.1.0"
+  }
+}

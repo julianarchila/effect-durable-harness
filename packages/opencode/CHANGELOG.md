@@ -4,7 +4,7 @@
 
 ### Patch Changes
 
-- Updated dependencies [0586bff]
+- Updated dependencies [d3cf9df]
   - @effect-durable-harness/core@0.3.0
 
 ## 0.2.1

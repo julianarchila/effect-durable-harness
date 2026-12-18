@@ -4,7 +4,7 @@
 
 ### Minor Changes
 
-- 0586bff: Telemetry follows the OpenTelemetry GenAI semantic conventions (v1.37–v1.41), so a GenAI backend (Cloudflare's Agents dashboard, Axiom, Datadog, Langfuse, PostHog) reads the agent with no translation:
+- d3cf9df: Telemetry follows the OpenTelemetry GenAI semantic conventions (v1.37–v1.41), so a GenAI backend (Cloudflare's Agents dashboard, Axiom, Datadog, Langfuse, PostHog) reads the agent with no translation:
   - An agent run is an `invoke_agent {agent}` span, the parent of its phases.
   - A model request is `chat {model}` (kind client), formerly `durable.generation.request`, with every token count (`gen_ai.usage.input_tokens` now includes cached tokens, plus `cache_read`, `cache_creation` and `reasoning`) and `durable.usage.cost`. Compaction requests are `chat` spans too, formerly `durable.compaction.request`.
   - A tool call is `execute_tool {tool}`, formerly `durable.tool.call`, with `gen_ai.tool.name`, `gen_ai.tool.call.id` and `gen_ai.tool.type`.
@@ -19,7 +19,7 @@
 
 ### Patch Changes
 
-- Updated dependencies [0586bff]
+- Updated dependencies [d3cf9df]
   - @effect-durable-harness/core@0.3.0
   - @effect-durable-harness/delta@0.3.0
 

@@ -38,7 +38,8 @@ import { type ConversationId, EntryIdValue, type TaskId, TaskIdValue } from "../
 import { LiveDoc, type NestedToolSlot } from "../Live.ts";
 import { ToolCall } from "../Message.ts";
 import type { TaskRecord, WakeReason } from "../Records.ts";
-import { Events } from "../Telemetry.ts";
+import { ProviderDoc } from "../ProviderSession.ts";
+import { Events, GenAI } from "../Telemetry.ts";
 import type { CommitError, CommitOptions } from "../Session.ts";
 import * as Task from "../Task.ts";
 import { InvocationEnded, TaskError } from "../TaskError.ts";
@@ -72,6 +73,7 @@ import { BASE_PARKS, isComposite, type ParkCarrier } from "./parks.ts";
 import * as Progress from "./progress.ts";
 import { toolJsonSchema } from "./prompt.ts";
 import { doneAfterYield } from "./signal.ts";
+import * as genai from "./genai.ts";
 import * as telemetry from "./telemetry.ts";
 import {
   boundHarnessResult,
@@ -1074,6 +1076,56 @@ const settlingWaits =
  * `isError` completes. A park that breaks a rule ends the call with an `invalid_park` result, `failed`.
  */
 const run = (input: RunInput) =>
+  Effect.gen(function* () {
+    const genAI = yield* GenAI;
+    // For `gen_ai.conversation.id` only: a read that fails leaves it out, and never fails the call.
+    const provider = yield* input.runtime
+      .snapshot(ProviderDoc, input.runtime.conversationId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    const conversation = Option.isSome(provider) ? provider.value.sessionId : undefined;
+    const capture = genAI.captureContent === true;
+    return yield* Effect.useSpan(
+      genai.spanName(genai.Operation.executeTool, input.call.name),
+      { kind: "internal" },
+      (span) => {
+        telemetry.annotate(
+          span,
+          {
+            "gen_ai.operation.name": genai.Operation.executeTool,
+            "gen_ai.tool.name": input.call.name,
+            "gen_ai.tool.call.id": input.call.id,
+            "gen_ai.tool.type": "function",
+            ...genai.identityAttributes(genAI.agentName, conversation),
+            "durable.task.id": input.runtime.taskId,
+            "durable.tool.name": input.call.name,
+            "durable.tool.call_id": input.call.id,
+          },
+          telemetry.drop,
+        );
+        if (capture)
+          telemetry.guarded(
+            () => span.attribute("gen_ai.tool.call.arguments", JSON.stringify(input.stored)),
+            telemetry.drop,
+          );
+        const recordResult = (result: ToolExecutionResult) => {
+          if (!capture || result.output === undefined) return;
+          const output = result.output;
+          telemetry.guarded(
+            () =>
+              span.attribute(
+                "gen_ai.tool.call.result",
+                Predicate.isString(output) ? output : genai.toolResultText(output),
+              ),
+            telemetry.drop,
+          );
+        };
+        return execute(input, recordResult).pipe(Effect.withParentSpan(span));
+      },
+    );
+  });
+
+/** `run`'s body, inside its `execute_tool` span; `recordResult` sees the settled result. */
+const execute = (input: RunInput, recordResult: (result: ToolExecutionResult) => void) =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const runtime = input.runtime;
@@ -1110,6 +1162,7 @@ const run = (input: RunInput) =>
         yield* restore(
           Effect.gen(function* () {
             const final = yield* finalResult(input, result, ran.reported);
+            recordResult(final);
             yield* settle({
               runtime,
               input: input.input,
@@ -1121,15 +1174,6 @@ const run = (input: RunInput) =>
           }),
         );
       }).pipe(settlingWaits(ran.pending));
-    }),
-  ).pipe(
-    // One span per tool call, identity only.
-    Effect.withSpan("durable.tool.call", {
-      attributes: {
-        "durable.task.id": input.runtime.taskId,
-        "durable.tool.name": input.call.name,
-        "durable.tool.call_id": input.call.id,
-      },
     }),
   );
 

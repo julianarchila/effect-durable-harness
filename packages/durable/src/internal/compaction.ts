@@ -42,6 +42,8 @@ import {
   failCompactionStatus,
   removeCompactionStatus,
 } from "./live.ts";
+import { GenAI } from "../Telemetry.ts";
+import * as genai from "./genai.ts";
 import * as modelTelemetry from "./modelTelemetry.ts";
 import { ensureProviderSessionId } from "./provider.ts";
 import { admitSubmission } from "./submissions.ts";
@@ -626,27 +628,37 @@ const summaryResponse = (
   request: GenerateRequest,
   attempt: number,
 ) =>
-  Effect.useSpan("durable.compaction.request", (span) => {
-    modelTelemetry.annotateRequest(span, model, {
-      "durable.task.id": runtime.taskId,
-      "durable.conversation.id": runtime.conversationId,
-      "durable.compaction.attempt": attempt,
-    });
-    return Effect.gen(function* () {
-      const models = yield* Models;
-      let final: AssistantMessage | undefined;
-      yield* models.stream(model, request).pipe(
-        Stream.runForEach((event) =>
-          Effect.sync(() => {
-            if (event.type === "done") final = event.message;
-            else if (event.type === "error") final = event.error;
-          }),
-        ),
+  Effect.gen(function* () {
+    const genAI = yield* GenAI;
+    return yield* Effect.useSpan(modelTelemetry.spanName(model), { kind: "client" }, (span) => {
+      const capture = genAI.captureContent === true;
+      modelTelemetry.annotateRequest(
+        span,
+        model,
+        {
+          ...genai.identityAttributes(genAI.agentName, request.sessionId),
+          "durable.task.id": runtime.taskId,
+          "durable.conversation.id": runtime.conversationId,
+          "durable.compaction.attempt": attempt,
+        },
+        capture ? request.messages : undefined,
       );
-      const message = final ?? streamFailure(model);
-      const failed = modelTelemetry.annotateResponse(span, message);
-      return failed === undefined ? message : yield* failed;
-    }).pipe(Effect.withParentSpan(span));
+      return Effect.gen(function* () {
+        const models = yield* Models;
+        let final: AssistantMessage | undefined;
+        yield* models.stream(model, request).pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              if (event.type === "done") final = event.message;
+              else if (event.type === "error") final = event.error;
+            }),
+          ),
+        );
+        const message = final ?? streamFailure(model);
+        const failed = modelTelemetry.annotateResponse(span, message, capture);
+        return failed === undefined ? message : yield* failed;
+      }).pipe(Effect.withParentSpan(span));
+    });
   }).pipe(Effect.catchTag("ModelRequestFailed", (failed) => Effect.succeed(failed.result)));
 
 /** A terminal error message for a stream that broke the `Models` contract. */

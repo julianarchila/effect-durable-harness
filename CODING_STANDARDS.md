@@ -52,7 +52,7 @@ The linter and the type checker enforce what they can (`bun run typecheck`, `bun
 ### Telemetry
 
 - Every public service method is an `Effect.fn("<Service>.<method>")`; internal helpers use `Effect.fnUntraced`.
-- Span attributes carry identity (`durable.session.id`, `durable.tool.call_id`), never prompts, model output or tool payloads.
+- Span attributes carry identity (`durable.session.id`, `durable.tool.call_id`). Prompts, model output and tool payloads go only on the GenAI spans (`internal/genai.ts`), and only when the consumer opts in (`Telemetry.GenAI`).
 - The kernel never chooses an exporter.
 
 ## Tests

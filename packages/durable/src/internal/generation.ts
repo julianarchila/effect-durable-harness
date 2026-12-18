@@ -52,8 +52,9 @@ import {
 } from "../Models.ts";
 import type * as Section from "../Section.ts";
 import * as Task from "../Task.ts";
-import type { TraceCarrier } from "../Telemetry.ts";
+import { GenAI, type TraceCarrier } from "../Telemetry.ts";
 import { transactionIdentity } from "./transaction.ts";
+import * as genai from "./genai.ts";
 import * as modelTelemetry from "./modelTelemetry.ts";
 import type { AfterFailedRun } from "../Settings.ts";
 import { Tx, type TxWriteError } from "../Tx.ts";
@@ -440,20 +441,33 @@ export const GenerationTask = Task.make({
           options: checkpoint.streamOptions,
           onPayload: (payload) => providerPayload(runtime, model.value, payload),
         };
-        const message = yield* Effect.useSpan("durable.generation.request", (span) => {
-          modelTelemetry.annotateRequest(span, model.value, {
-            "durable.task.id": runtime.taskId,
-            "durable.conversation.id": runtime.conversationId,
-            "durable.generation.attempt": checkpoint.attempt,
-          });
-          return streamResponse(runtime, model.value, request, checkpoint.attempt).pipe(
-            Effect.flatMap((result) => {
-              const failed = modelTelemetry.annotateResponse(span, result);
-              return failed === undefined ? Effect.succeed(result) : Effect.fail(failed);
-            }),
-            Effect.withParentSpan(span),
-          );
-        }).pipe(
+        const genAI = yield* GenAI;
+        const capture = genAI.captureContent === true;
+        genai.annotateRun(genai.identityAttributes(undefined, sessionId));
+        const message = yield* Effect.useSpan(
+          modelTelemetry.spanName(model.value),
+          { kind: "client" },
+          (span) => {
+            modelTelemetry.annotateRequest(
+              span,
+              model.value,
+              {
+                ...genai.identityAttributes(genAI.agentName, sessionId),
+                "durable.task.id": runtime.taskId,
+                "durable.conversation.id": runtime.conversationId,
+                "durable.generation.attempt": checkpoint.attempt,
+              },
+              capture ? messages : undefined,
+            );
+            return streamResponse(runtime, model.value, request, checkpoint.attempt).pipe(
+              Effect.flatMap((result) => {
+                const failed = modelTelemetry.annotateResponse(span, result, capture);
+                return failed === undefined ? Effect.succeed(result) : Effect.fail(failed);
+              }),
+              Effect.withParentSpan(span),
+            );
+          },
+        ).pipe(
           // A request that stopped with `error` ended its span with a failure; the run classifies it.
           Effect.catchTag("ModelRequestFailed", (failed) => Effect.succeed(failed.result)),
         );
@@ -528,15 +542,26 @@ export const GenerationTask = Task.make({
         const models = yield* Models;
         const model = yield* models.resolve(checkpoint.model);
         if (Option.isNone(model)) return yield* failNoModel(runtime, checkpoint.model);
+        const genAI = yield* GenAI;
         const message = yield* Effect.useSpan("durable.generation.poll", (span) => {
-          modelTelemetry.annotateRequest(span, model.value, {
-            "durable.task.id": runtime.taskId,
-            "durable.conversation.id": runtime.conversationId,
-            "durable.generation.attempt": checkpoint.attempt,
-          });
+          modelTelemetry.annotateRequest(
+            span,
+            model.value,
+            {
+              ...genai.identityAttributes(genAI.agentName, undefined),
+              "durable.task.id": runtime.taskId,
+              "durable.conversation.id": runtime.conversationId,
+              "durable.generation.attempt": checkpoint.attempt,
+            },
+            undefined,
+          );
           return fetchDeferred(models, model.value, checkpoint.handle).pipe(
             Effect.flatMap((result) => {
-              const failed = modelTelemetry.annotateResponse(span, result);
+              const failed = modelTelemetry.annotateResponse(
+                span,
+                result,
+                genAI.captureContent === true,
+              );
               return failed === undefined ? Effect.succeed(result) : Effect.fail(failed);
             }),
             Effect.withParentSpan(span),

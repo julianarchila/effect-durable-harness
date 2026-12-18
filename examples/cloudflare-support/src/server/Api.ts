@@ -22,6 +22,7 @@ import { HandOff, IssueToken, OpenTicket, RefundPolicy } from "../protocol.ts";
 import { CustomerAuth, CustomerAuthLive } from "./services/CustomerAuth.ts";
 import { Policies, PoliciesLive } from "./services/Policies.ts";
 import { SupportSession, SupportSessionLive } from "./SupportSession.ts";
+import { WorkerTelemetry } from "../telemetry.ts";
 
 const tokenRoute = /^\/customers\/([^/]+)\/tokens$/u;
 const ticketRoute = /^\/tickets\/([^/]+)(?:\/(socket|handoff|crash))?$/u;
@@ -106,7 +107,12 @@ export default class Api extends Cloudflare.Worker<Api>()(
     };
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(SupportSessionLive, CustomerAuthLive, PoliciesLive, Cloudflare.Telemetry()),
+      Layer.mergeAll(
+        SupportSessionLive,
+        CustomerAuthLive,
+        PoliciesLive,
+        WorkerTelemetry("support-api"),
+      ),
     ),
   ),
 ) {}

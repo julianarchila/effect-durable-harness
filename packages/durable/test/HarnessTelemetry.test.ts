@@ -2,8 +2,8 @@
 //
 // Notes:
 // - `TestTracer`'s `layer` provides the `Tracer` and a fresh `MetricRegistry` around the test, so the Harness built
-//   inside it and the test's own spans record there. Model requests are `durable.generation.request` spans with
-//   Effect AI's GenAI attributes. A span's carrier is `carrierOf`, `parentId` the in-process parent's span ID
+//   inside it and the test's own spans record there. Model requests are `chat {model}` spans with the GenAI
+//   attributes, an agent run is `invoke_agent`, a tool call `execute_tool {tool}`. A span's carrier is `carrierOf`, `parentId` the in-process parent's span ID
 //   (`null` for a root or an external parent), `parentContext` the parent's carrier, and `ended` an ended span.
 // - A span's status is its exit: a phase whose task failed ends with a `PhaseFailed` failure
 //   (`durable.phase.error` names the category); a success is a success.
@@ -38,6 +38,7 @@ import { Models } from "../src/Models.ts";
 import type { SubmissionRecord } from "../src/Records.ts";
 import type { Submission } from "../src/Submission.ts";
 import * as Task from "../src/Task.ts";
+import * as Telemetry from "../src/Telemetry.ts";
 import { carrierOf, type TraceCarrier } from "../src/Telemetry.ts";
 import { fauxAssistantMessage, fauxToolCall } from "../src/testing/FauxModel.ts";
 import * as TestTracer from "../src/testing/TestTracer.ts";
@@ -77,6 +78,14 @@ const tracing =
 
 const named = (traced: TestTracer.TestTracer, name: string) =>
   traced.spans.filter((span) => span.name === name);
+
+/** The GenAI spans of one operation (`gen_ai.operation.name`). */
+const operation = (traced: TestTracer.TestTracer, name: string) =>
+  traced.spans.filter((span) => span.attributes.get("gen_ai.operation.name") === name);
+
+/** The model requests: `chat {model}` spans. */
+const chats = (traced: TestTracer.TestTracer) =>
+  operation(traced, "chat").filter((span) => span.name.startsWith("chat "));
 
 const attributesOf = (span: Tracer.Span | undefined) => Object.fromEntries(span?.attributes ?? []);
 
@@ -158,6 +167,7 @@ const Finish = Task.make({
 });
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const create = <S extends { readonly phase: string }, R>(
   task: Task.Task<null, S, R>,
@@ -221,16 +231,34 @@ describeEachBackend("Durable telemetry", (backend) => {
             );
             const phases = named(traced, "durable.phase");
             assert.isAbove(phases.length, 4);
-            const requests = named(traced, "durable.generation.request");
+            const requests = chats(traced);
             assert.strictEqual(requests.length, 2);
             for (const request of requests) {
               const phase = phases.find((span) => span.spanId === parentId(request));
               assert.strictEqual(attributesOf(phase)["durable.phase.name"], "request");
+              assert.strictEqual(request.kind, "client");
+              assert.strictEqual(request.name, "chat faux-1");
             }
+            // The run is one `invoke_agent` span under the submission; its phases are its children.
+            const runs = operation(traced, "invoke_agent");
+            assert.strictEqual(runs.length, 1);
             assert.deepStrictEqual(
-              parentContext(phases[0]),
+              parentContext(runs[0]),
               submit === undefined ? null : carrierOf(submit),
             );
+            assert.strictEqual(parentId(phases[0]), runs[0]?.spanId);
+            assert.isString(attributesOf(runs[0])["gen_ai.conversation.id"]);
+            assert.strictEqual(
+              attributesOf(requests[0])["gen_ai.conversation.id"],
+              attributesOf(runs[0])["gen_ai.conversation.id"],
+            );
+            const executions = operation(traced, "execute_tool");
+            assert.strictEqual(executions.length, 1);
+            assert.containSubset(attributesOf(executions[0]), {
+              "gen_ai.tool.name": "outer",
+              "gen_ai.tool.call.id": "call-1",
+            });
+            assert.strictEqual(executions[0]?.name, "execute_tool outer");
             assert.containSubset(attributesOf(phases[0]), {
               "durable.phase.name": "prepare",
               "durable.phase.resumed": false,
@@ -270,8 +298,8 @@ describeEachBackend("Durable telemetry", (backend) => {
                 events: eventsOf(span),
               })),
             );
-            // The model request follows Effect AI's conventions, OpenTelemetry's GenAI attributes: scalars about the
-            // request, never its messages, which the checks here cover.
+            // Without the consumer's opt-in, the GenAI spans record scalars about the request, never its messages, which
+            // the checks here cover.
             for (const content of ["private-input", "private-answer", "private-output"]) {
               assert.notInclude(recorded, content);
             }
@@ -279,7 +307,7 @@ describeEachBackend("Durable telemetry", (backend) => {
               "gen_ai.provider.name": "faux",
               "gen_ai.operation.name": "chat",
               "gen_ai.request.model": "faux-1",
-              "gen_ai.response.finish_reasons": ["toolUse"],
+              "gen_ai.response.finish_reasons": ["tool_call"],
             });
             assert.containSubset(attributesOf(requests[1]), {
               "gen_ai.response.finish_reasons": ["stop"],
@@ -453,6 +481,69 @@ describeEachBackend("Durable telemetry", (backend) => {
     );
   });
 
+  it.effect("records GenAI content and the agent's name when the consumer opts in", () => {
+    const traced = TestTracer.make();
+    return run(backend)(
+      tracing(traced)(
+        Effect.gen(function* () {
+          const setup = chatSetup();
+          const outer = Extension.make({
+            name: "tool:outer",
+            tools: [
+              AgentTool.make("outer", {
+                description: "the outer tool",
+                parameters: Schema.Struct({}),
+                jsonSchema: EMPTY_OBJECT,
+                execute: () => Effect.succeed({ output: [{ type: "text", text: "tool-output" }] }),
+              }),
+            ],
+          });
+          setup.faux.setResponses([toolReply("outer"), fauxAssistantMessage("final-answer")]);
+          const { harness, root } = yield* openTracked(yield* controlledStorage, setup, [outer]);
+          yield* settle(yield* root.submit({ type: "input", content: "user-question" }));
+          yield* finished(harness.harness.awaitIdle);
+          yield* allSettled(traced);
+          const [agent] = operation(traced, "invoke_agent");
+          assert.strictEqual(agent?.name, "invoke_agent support");
+          assert.strictEqual(attributesOf(agent)["gen_ai.agent.name"], "support");
+          const [first, second] = chats(traced);
+          assert.strictEqual(attributesOf(first)["gen_ai.agent.name"], "support");
+          const input = decodeJson(String(attributesOf(first)["gen_ai.input.messages"]));
+          assert.deepStrictEqual(input, [
+            { role: "user", parts: [{ type: "text", content: "user-question" }] },
+          ]);
+          assert.include(String(attributesOf(first)["gen_ai.tool.definitions"]), "the outer tool");
+          assert.deepStrictEqual(
+            decodeJson(String(attributesOf(first)["gen_ai.output.messages"])),
+            [
+              {
+                role: "assistant",
+                parts: [{ type: "tool_call", id: "call-1", name: "outer", arguments: {} }],
+                finish_reason: "tool_call",
+              },
+            ],
+          );
+          // The follow-up request sends the tool's result, and answers.
+          assert.include(String(attributesOf(second)["gen_ai.input.messages"]), "tool-output");
+          assert.include(String(attributesOf(second)["gen_ai.output.messages"]), "final-answer");
+          const [tool] = operation(traced, "execute_tool");
+          assert.containSubset(attributesOf(tool), {
+            "gen_ai.tool.call.arguments": "{}",
+            "gen_ai.tool.call.result": "tool-output",
+            "gen_ai.agent.name": "support",
+          });
+          assert.strictEqual(
+            attributesOf(tool)["gen_ai.conversation.id"],
+            attributesOf(agent)["gen_ai.conversation.id"],
+          );
+          yield* harness.close;
+        }).pipe(
+          Effect.provideService(Telemetry.GenAI, { agentName: "support", captureContent: true }),
+        ),
+      ),
+    );
+  });
+
   it.effect(
     "starts each queued input's run in its admission trace and links input roots to their caller",
     () => {
@@ -484,12 +575,17 @@ describeEachBackend("Durable telemetry", (backend) => {
                 carrierOf(need(caller, "the caller's span")),
               ]);
               assert.strictEqual(attributesOf(submit)["durable.trace.links"], caller?.traceId);
+              // The run opens under its admission, and its first phase under the run.
+              const run = operation(traced, "invoke_agent").find(
+                (span) => span.traceId === submit.traceId,
+              );
+              assert.strictEqual(parentContext(run)?.spanId, submit.spanId);
               assert.isTrue(
                 named(traced, "durable.phase").some(
                   (span) =>
                     attributesOf(span)["durable.phase.name"] === "prepare" &&
                     span.traceId === submit.traceId &&
-                    parentContext(span)?.spanId === submit.spanId,
+                    parentId(span) === run?.spanId,
                 ),
               );
             }
@@ -501,7 +597,7 @@ describeEachBackend("Durable telemetry", (backend) => {
     },
   );
 
-  it.effect("links the other queued inputs to the first invocation of their shared run", () => {
+  it.effect("links the other queued inputs to their shared run", () => {
     const traced = TestTracer.make();
     return run(backend)(
       tracing(traced)(
@@ -539,9 +635,14 @@ describeEachBackend("Durable telemetry", (backend) => {
             phases.map((span) => attributesOf(span)["durable.phase.name"]),
             ["prepare", "request"],
           );
-          for (const phase of phases) {
-            assert.deepStrictEqual(linksOf(phase), [need(thirdTrace, "the third input's carrier")]);
-          }
+          // The run carries the links; its phases are its children.
+          const sharedRun = operation(traced, "invoke_agent").find(
+            (span) => attributesOf(span)["durable.task.id"] === shared?.id,
+          );
+          assert.deepStrictEqual(linksOf(sharedRun), [
+            need(thirdTrace, "the third input's carrier"),
+          ]);
+          for (const phase of phases) assert.strictEqual(parentId(phase), sharedRun?.spanId);
           yield* harness.close;
         }),
       ),
@@ -703,7 +804,7 @@ describeEachBackend("Durable telemetry", (backend) => {
             );
             const child = named(traced, "durable.submit")[1];
             assert.strictEqual(parentId(child), null);
-            // The handle's submit runs inside the tool's own `durable.tool.call` span, a child of the phase.
+            // The handle's submit runs inside the tool's own `execute_tool` span, a child of the phase.
             const linked = child?.links[0]?.span;
             assert.isDefined(linked);
             assert.strictEqual(linked?.traceId, tool?.traceId);
@@ -1282,7 +1383,7 @@ describeEachBackend("Durable telemetry", (backend) => {
             yield* settle(yield* root.submit({ type: "input", content: "input" }));
             yield* finished(harness.harness.awaitIdle);
             yield* allSettled(traced);
-            const request = named(traced, "durable.generation.request")[0];
+            const request = chats(traced)[0];
             assert.containSubset(attributesOf(request), {
               "gen_ai.response.finish_reasons": ["error"],
             });
@@ -1341,9 +1442,7 @@ describeEachBackend("Durable telemetry", (backend) => {
           yield* finished(harness.harness.awaitIdle);
           yield* allSettled(traced);
           assert.deepStrictEqual(
-            named(traced, "durable.generation.request").map(
-              (span) => attributesOf(span)["gen_ai.response.finish_reasons"],
-            ),
+            chats(traced).map((span) => attributesOf(span)["gen_ai.response.finish_reasons"]),
             [["deferred"]],
           );
           const polls = named(traced, "durable.generation.poll");
@@ -1620,13 +1719,15 @@ describeEachBackend("Durable telemetry", (backend) => {
 
   // The kernel sets its spans' attributes and links through guards, so a host tracer that throws there fails no
   // admission, phase or model request. Effect's own `withSpan` sets the `attributes` it is given with no guard, so
-  // the throwing setters are on the kernel's three spans only.
+  // the throwing setters are on the kernel's own spans only.
   it.effect("completes a turn when the tracer's setters throw on the kernel's spans", () => {
-    const kernelSpans = new Set(["durable.submit", "durable.phase", "durable.generation.request"]);
+    const kernelSpans = new Set(["durable.submit", "durable.phase"]);
+    const kernel = (name: string) =>
+      kernelSpans.has(name) || /^(chat|invoke_agent|execute_tool)( |$)/.test(name);
     const traced = TestTracer.make({
       span: (options) => {
         const span = new Tracer.NativeSpan(options);
-        if (kernelSpans.has(options.name)) {
+        if (kernel(options.name)) {
           span.attribute = () => {
             throw new Error("tracer down");
           };
@@ -1677,7 +1778,7 @@ describeEachBackend("Durable telemetry", (backend) => {
               (report) => report.kind === "host_error" && report.callback === "telemetry",
             ),
           );
-          assert.isTrue(named(traced, "durable.generation.request").length >= 2);
+          assert.isTrue(traced.spans.filter((span) => span.name.startsWith("chat ")).length >= 2);
           yield* harness.close;
         }),
       ),

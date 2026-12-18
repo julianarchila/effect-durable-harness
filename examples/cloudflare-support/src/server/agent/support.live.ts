@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import { Orders } from "../services/Orders.ts";
 import { Payments } from "../services/Payments.ts";
 import { Policies } from "../services/Policies.ts";
+import { Receipts } from "../services/Receipts.ts";
 import { Staff } from "../services/Staff.ts";
 import { Escalate, LookupOrder, NotifyStaff, RefundOrder, Ticket } from "./support.ts";
 
@@ -46,6 +47,7 @@ const RefundOrderLive = RefundOrder.toLayer(
     const orders = yield* Orders;
     const payments = yield* Payments;
     const policies = yield* Policies;
+    const receipts = yield* Receipts;
     return ({ orderId, amountCents }, call) =>
       Effect.gen(function* () {
         const ticket = yield* ticketOf(call);
@@ -74,6 +76,14 @@ const RefundOrderLive = RefundOrder.toLayer(
         // A duplicate is a refund an earlier attempt of this call already made and recorded; `replay: "unsafe"` keeps
         // a call cut off between the two from running again, so the refund is never recorded twice.
         if (!receipt.duplicate) yield* orders.recordRefund(orderId, amountCents);
+        // Keyed by the refund: a retried call overwrites the same receipt.
+        yield* receipts.store({
+          ticketId: ticket.ticketId,
+          orderId,
+          refundId: receipt.refundId,
+          amountCents,
+          callId: call.callId,
+        });
         return AgentTool.text(`refunded ${amountCents} cents (${receipt.refundId})`);
       }).pipe(
         Effect.catchTag("OrderNotFound", () =>

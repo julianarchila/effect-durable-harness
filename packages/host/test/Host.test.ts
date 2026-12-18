@@ -19,6 +19,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
+import * as OtlpExporter from "effect/observability/OtlpExporter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Host from "../src/Host.ts";
 import { decodeServerEvent } from "../src/SessionProtocol.ts";
@@ -280,6 +282,64 @@ describe("Host", () => {
       assert.isAtMost(world.alarm ?? Infinity, now + 500);
       yield* Scope.close(scope, Exit.void);
     }),
+  );
+
+  it.effect(
+    "an object with its own telemetry traces every span into it, and flushes it after each event",
+    () =>
+      Effect.gen(function* () {
+        const spans: Array<Tracer.Span> = [];
+        let flushes = 0;
+        const telemetry = Layer.mergeAll(
+          Layer.succeed(
+            Tracer.Tracer,
+            Tracer.make({
+              span: (options) => {
+                const span = new Tracer.NativeSpan(options);
+                spans.push(span);
+                return span;
+              },
+            }),
+          ),
+          Layer.succeed(OtlpExporter.Flusher, {
+            flush: Effect.sync(() => void flushes++),
+            register: () => Effect.void,
+          }),
+        );
+        const world = yield* makeWorld();
+        const scope = yield* Scope.make();
+        const instance = yield* start(world, scope, { telemetry });
+        // The engine's `waitUntil` runs the flush in the background.
+        yield* turnsUntil(() => flushes === 1);
+        assert.strictEqual(flushes, 1, "the construction is flushed");
+
+        const methods = instance.methods({ ping: () => Effect.withSpan(Effect.void, "test.ping") });
+        yield* methods.ping();
+        yield* turnsUntil(() => flushes === 2);
+        assert.strictEqual(flushes, 2, "each event is flushed");
+
+        // Work that outlives its event (a task the kernel runs in the background) traces into the same tracer.
+        yield* finish(instance.harness, yield* createHold(instance.harness, 100));
+        const names = new Set(spans.map((span) => span.name));
+        for (const name of ["durable.host.instance", "test.ping", "durable.phase"]) {
+          assert.isTrue(names.has(name), `${name} on the object's tracer`);
+        }
+        yield* Scope.close(scope, Exit.void);
+      }),
+  );
+
+  it.effect(
+    "an object whose telemetry fails to build still starts, and traces into each event's",
+    () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld();
+        const scope = yield* Scope.make();
+        const instance = yield* start(world, scope, {
+          telemetry: Layer.effectDiscard(Effect.die("no exporter")),
+        });
+        yield* finish(instance.harness, yield* createHold(instance.harness, 100));
+        yield* Scope.close(scope, Exit.void);
+      }),
   );
 
   it.effect("the instance is held in memory while work is active, and let go once it is not", () =>

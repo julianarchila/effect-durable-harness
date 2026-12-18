@@ -496,13 +496,23 @@ describeEachBackend("continue", (backend) => {
         );
         const record = yield* Option.getOrThrow(yield* harness.harness.submission(id)).status;
         assert.deepStrictEqual(record.trace, submit === undefined ? undefined : carrierOf(submit));
+        // The continued run is an `invoke_agent` span under the submission; its first phase is the run's child.
+        const agent = traced.spans.find(
+          (span) =>
+            span.attributes.get("gen_ai.operation.name") === "invoke_agent" &&
+            span.parent.pipe(
+              Option.map((parent) => parent.spanId === submit?.spanId),
+              Option.getOrElse(() => false),
+            ),
+        );
+        assert.isDefined(agent);
         assert.isTrue(
           traced.spans.some(
             (span) =>
               span.name === "durable.phase" &&
               span.attributes.get("durable.phase.name") === "prepare" &&
               span.parent.pipe(
-                Option.map((parent) => parent.spanId === submit?.spanId),
+                Option.map((parent) => parent.spanId === agent?.spanId),
                 Option.getOrElse(() => false),
               ),
           ),

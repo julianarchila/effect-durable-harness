@@ -264,7 +264,10 @@ export const make = (): EventTracer => {
  * Wraps every Effect member of an object's handlers in `during`: a method returning an Effect, or an Effect value.
  * Streams pass through, as Alchemy encodes them itself.
  */
-export const tracedMembers = <T extends object>(members: T, events: EventTracer): T => {
+export const tracedMembers = <T extends object>(
+  members: T,
+  events: Pick<EventTracer, "during">,
+): T => {
   const traced = { ...members };
   for (const name of Object.keys(members)) {
     // SAFETY: a key `Object.keys` returned for `members`.
@@ -275,7 +278,7 @@ export const tracedMembers = <T extends object>(members: T, events: EventTracer)
 };
 
 /** One member: `during` keeps an Effect's channels and a method's signature, whatever they are. */
-const traceMember = <V>(member: V, events: EventTracer): V => {
+const traceMember = <V>(member: V, events: Pick<EventTracer, "during">): V => {
   if (Effect.isEffect(member)) {
     // SAFETY: `during` returns an Effect with the member's own channels.
     // @effect-diagnostics-next-line anyUnknownInErrorContext:off

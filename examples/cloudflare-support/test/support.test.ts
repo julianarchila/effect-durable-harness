@@ -95,6 +95,8 @@ test(
     const made = yield* refunds(gateway, "ch_1001");
     expect(made).toHaveLength(1);
     expect(made[0]?.amountCents).toBe(2000);
+    // Its receipt is in R2, under the ticket.
+    expect(current.receipts).toEqual([`${id}/${made[0]?.refundId}.json`]);
     // And the shop's database recorded it.
     const after = ticketId("refund-after");
     yield* openTicket(api, {
@@ -170,14 +172,15 @@ test(
       content: "I want a human please",
       whenBusy: "followUp",
     });
+    // The page goes through the queue to the pager, which marks it delivered.
     const escalated = yield* eventually(
       status(api, id),
-      (current) => current.escalations.length > 0 && answered(current),
+      (current) => current.escalations[0]?.delivered === true && answered(current),
     );
     expect(escalated.ticket?.status).toBe("escalated");
     expect(escalated.transcript).toContain("user: [Ada] I want a human please");
     expect(escalated.escalations).toEqual([
-      { reason: "I want a human please", paged: "lin@shop.example" },
+      { reason: "I want a human please", paged: "lin@shop.example", delivered: true },
     ]);
 
     // Unknown staff: the method's tagged error is revived in the API Worker.

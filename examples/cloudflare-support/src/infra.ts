@@ -17,3 +17,9 @@ export const Settings = Cloudflare.KV.Namespace("Settings");
 
 /** Socket tokens, issued by the API and checked by the session socket's `accept`. */
 export const CustomerTokens = Cloudflare.KV.Namespace("CustomerTokens");
+
+/** Refund receipts, one JSON object per refund under the ticket's prefix. */
+export const Receipts = Cloudflare.R2.Bucket("Receipts");
+
+/** Pages for the on-call person, consumed by the `Pager` Worker (`src/pager/`). */
+export const Pages = Cloudflare.Queues.Queue("Pages");

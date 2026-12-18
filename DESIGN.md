@@ -26,6 +26,7 @@ The host runs a Session in a Durable Object instead of a long-lived process.
 - Wakeups use the object's alarm, armed before the commit that leaves a live task. While there is active work, a 30 s keep-alive alarm runs and the instance is held in memory (`Engine.keepAwake`), and it is billed for that time. Long waits belong in parked tools (`AgentTool.wait`, `AgentTool.sleep`) or `sleepUntil`, which hold no invocation.
 - A fallback alarm is armed before the Harness opens, so an instance whose start fails starts again. The object aborts itself when the Harness closes with a storage failure.
 - Create and fork commands keep a receipt per request ID, in the same commit.
+- An object's telemetry is the consumer's layer (`AgentOptions.telemetry`), built once per instance and flushed after each event with `waitUntil`; its `Tracer` traces every span the object starts, in whichever event it ends. The reason: a run's spans outlive the event that started them (a phase runs in the next alarm, `invoke_agent` across the whole turn), and Alchemy builds a Worker's telemetry per event, so a per-event exporter drops what ends after its event. Without the option the object uses each event's telemetry, with the event-tracer bridge. Where the spans go (OTLP, the Agents dashboard, several backends through a collector) and with which limits is the consumer's choice; the host owns only that every span reaches the one tracer and is flushed.
 
 ## Open questions
 

@@ -4,9 +4,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { ConversationId, TaskId } from "../src/Ids.ts";
 import type { TaskRecord, TaskState } from "../src/Records.ts";
+import * as Signal from "../src/Signal.ts";
 import * as Task from "../src/Task.ts";
 import * as Decisions from "../src/internal/decisions.ts";
 import * as Ownership from "../src/internal/ownership.ts";
+import * as SignalMemos from "../src/internal/signalMemos.ts";
 
 // Tests of the scheduler's decisions: each decision is a pure function of the committed state, so these check
 // "given this state, this plan" without a Harness or fibers. The Harness suites cover the same rules through the
@@ -109,6 +111,9 @@ const settles = (actions: ReadonlyArray<Decisions.Action>) =>
 const sleep = (until: number) =>
   ({ status: "sleeping", checkpoint: { phase: "next" }, until }) as const;
 
+const wakeAt = (at: number) =>
+  ({ status: "sleeping", checkpoint: { phase: "next" }, wakeAt: at }) as const;
+
 // SAFETY: a running record, as built.
 const runningRecord = (record: TaskRecord) => record as Decisions.RunningRecord;
 
@@ -149,6 +154,94 @@ describe("restarts and sleeps", () => {
       Decisions.invalidSleep("abort", current, sleep(10)),
       "Abort handler of task 7 cannot sleep",
     );
+  });
+
+  it("refuses a wakeAt that is not a time, and accepts wakeAt alone as something to wait for", () => {
+    const current = task(7, { state: running });
+    assert.isUndefined(Decisions.invalidSleep("run", current, wakeAt(0)));
+    assert.strictEqual(
+      Decisions.invalidSleep("run", current, wakeAt(Number.NaN)),
+      "Task 7 cannot wake at NaN: not a time in milliseconds",
+    );
+    assert.strictEqual(
+      Decisions.invalidSleep("run", current, wakeAt(-1)),
+      "Task 7 cannot wake at -1: not a time in milliseconds",
+    );
+    assert.strictEqual(
+      Decisions.invalidSleep("run", current, { ...sleep(10), wakeAt: Number.POSITIVE_INFINITY }),
+      "Task 7 cannot wake at Infinity: not a time in milliseconds",
+    );
+    assert.strictEqual(
+      Decisions.invalidSleep("run", current, { status: "sleeping", checkpoint: null }),
+      "Task 7 cannot sleep without until, wakeAt or signals",
+    );
+  });
+
+  it("wakes a sleep on a ready key first, then at until with its keys expired, then at wakeAt with none", () => {
+    const signals = [{ signal: "app.answer", key: "a" }];
+    const name = "core.signal.app.answer/a";
+    const at = (state: TaskState, now: number, memos: Record<string, Schema.Json> = {}) => {
+      // SAFETY: a live sleeping record, which carries memos.
+      const record = { ...task(1, { state }), memos } as TaskRecord;
+      const index = indexWith([record]);
+      return {
+        asleep: Decisions.asleep(index, record, now),
+        woke: Decisions.wokeOf(index, record, now),
+      };
+    };
+    const both: TaskState = {
+      status: "sleeping",
+      checkpoint: { phase: "run" },
+      until: 3_000,
+      wakeAt: 2_000,
+      signals,
+    };
+    assert.deepStrictEqual(at(both, 1_999), { asleep: true, woke: undefined });
+    assert.deepStrictEqual(at(both, 2_000), {
+      asleep: false,
+      woke: { wake: { reason: "time" }, memos: {} },
+    });
+    assert.deepStrictEqual(at(both, 3_000), {
+      asleep: false,
+      woke: { wake: { reason: "expired" }, memos: { [name]: { expired: true } } },
+    });
+    assert.deepStrictEqual(at(both, 3_000, { [name]: { version: 1, value: "yes" } }), {
+      asleep: false,
+      woke: {
+        wake: { reason: "signal", signal: "app.answer", key: "a" },
+        memos: { [name]: { version: 1, value: "yes", consumed: true } },
+      },
+    });
+    // `wakeAt` after `until`: `until` still decides once it is due.
+    const late: TaskState = { ...both, until: 2_000, wakeAt: 2_500 };
+    assert.deepStrictEqual(at(late, 2_000).woke?.wake, { reason: "expired" });
+    assert.deepStrictEqual(at(late, 2_500).woke?.wake, { reason: "expired" });
+  });
+
+  it("delivers to a key whose sleep passed its wakeAt, and closes and expires it past until", () => {
+    const Answer = Signal.make("app.answer", { version: 1, schema: Schema.String });
+    const name = "core.signal.app.answer/a";
+    const asleepOn = (deadline: { readonly until: number } | { readonly wakeAt: number }) =>
+      // SAFETY: a live sleeping record, which carries memos.
+      ({
+        ...task(1, {
+          state: {
+            status: "sleeping",
+            checkpoint: { phase: "run" },
+            signals: [{ signal: "app.answer", key: "a" }],
+            ...deadline,
+          },
+        }),
+        memos: {},
+      }) as TaskRecord;
+    const pastWakeAt = SignalMemos.deliver(asleepOn({ wakeAt: 2_000 }), Answer, "a", "yes", 2_500);
+    assert.strictEqual(pastWakeAt.result, "delivered");
+    assert.deepStrictEqual(SignalMemos.memosOf(pastWakeAt.record), {
+      [name]: { version: 1, value: "yes" },
+    });
+    const pastUntil = SignalMemos.deliver(asleepOn({ until: 2_000 }), Answer, "a", "yes", 2_500);
+    assert.strictEqual(pastUntil.result, "closed");
+    assert.deepStrictEqual(SignalMemos.memosOf(pastUntil.record), { [name]: { expired: true } });
   });
 });
 

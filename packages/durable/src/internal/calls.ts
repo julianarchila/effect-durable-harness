@@ -77,22 +77,28 @@ export const waitFor = <S>(on: ReadonlyArray<TaskId>, checkpoint: S, policy: Joi
 export const sleepUntil = <S>(until: number, checkpoint: S) =>
   ({ status: "sleeping", checkpoint, until }) as const;
 
-/** A `sleeping` state under construction: `until` and `signals` are set only when present. */
+/** A `sleeping` state under construction: `until`, `wakeAt` and `signals` are set only when present. */
 interface SleepingState<S> {
   readonly status: "sleeping";
   readonly checkpoint: S;
   until?: number;
+  wakeAt?: number;
   signals?: ReadonlyArray<SignalKeyRecord>;
 }
 
-/** The `sleeping` state: parked until `until`, or a value under one of `signals`, resuming at `checkpoint`. */
+/**
+ * The `sleeping` state: parked until `until`, `wakeAt`, or a value under one of `signals`, resuming at
+ * `checkpoint`.
+ */
 export const sleep = <S>(options: Task.SleepOptions<S>) => {
   // Only the key itself is stored, not the phantom value type.
   const signals = options.signals?.map((listed) => ({ signal: listed.signal, key: listed.key }));
   const until = options.until;
+  const wakeAt = options.wakeAt;
   const checkpoint = options.checkpoint;
   const state: SleepingState<S> = { status: "sleeping", checkpoint };
   if (until !== undefined) state.until = until;
+  if (wakeAt !== undefined) state.wakeAt = wakeAt;
   if (signals !== undefined) state.signals = signals;
   return state;
 };

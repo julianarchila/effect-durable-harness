@@ -506,7 +506,7 @@ const commitIntent = (runtime: Runtime, intent: ExecuteCheckpoint) =>
 
 /**
  * Parks the call at its gates, before it runs: the task sleeps at `call`, its slot `sleeping`, and every wake
- * runs the whole phase again. A sleep the commit refuses (no `until` or signals, a used key, a bad deadline)
+ * runs the whole phase again. A sleep the commit refuses (no `until`, `wakeAt` or signals, a used key, a bad time)
  * ends the call `invalid_park`, through `afterTool`.
  */
 const parkAtGate = (
@@ -524,11 +524,7 @@ const parkAtGate = (
           const slot = toolSlot(yield* tx.doc(LiveDoc, runtime.conversationId), runtime.taskId);
           if (slot !== undefined) slot.status = "sleeping";
           // oxlint-disable-next-line durable/no-external-in-commit -- builds the sleeping state; nothing waits.
-          return Calls.sleep<ToolTaskCheckpoint>({
-            checkpoint: { phase: "call" },
-            until: sleep.until,
-            signals: sleep.signals,
-          });
+          return Calls.sleep<ToolTaskCheckpoint>({ ...sleep, checkpoint: { phase: "call" } });
         }),
       ),
     );
@@ -1265,12 +1261,9 @@ const park = (input: RunInput, returned: AgentTool.ToolPark, ran: Ran<unknown>) 
             slot.status = sleeping !== undefined ? "sleeping" : "waiting";
           }
           if (sleeping !== undefined) {
+            // The tool's own checkpoint is inside `parked`; `Calls.sleep` keeps only the sleep's fields.
             // oxlint-disable-next-line durable/no-external-in-commit -- builds the sleeping state; nothing waits.
-            return Calls.sleep({
-              checkpoint: parked,
-              until: sleeping.until,
-              signals: sleeping.signals,
-            });
+            return Calls.sleep({ ...sleeping, checkpoint: parked });
           }
           // SAFETY: `parkError` checked that a park without `sleep` has `wait`.
           const wait = waiting as AgentTool.ToolWait;

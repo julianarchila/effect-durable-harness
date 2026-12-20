@@ -106,13 +106,16 @@ export type TaskState<S, R> =
       readonly policy: JoinPolicy;
     }
   /**
-   * Parked without an invocation until the Harness clock reaches `until`, or one of `signals` holds a value no
-   * wake used, whichever comes first; then resumes at `checkpoint`. Needs `until` or a non-empty `signals`.
+   * Parked without an invocation until the Harness clock reaches `until` or `wakeAt`, or one of `signals` holds a
+   * value no wake used, whichever comes first; then resumes at `checkpoint`. `until` gives up on the listed keys
+   * (they expire); `wakeAt` only wakes, and the keys keep listening. Needs `until`, `wakeAt` or a non-empty
+   * `signals`.
    */
   | {
       readonly status: "sleeping";
       readonly checkpoint: S;
       readonly until?: number;
+      readonly wakeAt?: number;
       readonly signals?: ReadonlyArray<SignalKeyRecord>;
     }
   /** Outcome decided; terminal once no ordinary owned work below is live. Runs no more code. */
@@ -237,27 +240,49 @@ export const sleepUntil: <const S>(
 } = calls.sleepUntil;
 
 /**
- * Options of `Task.sleep`: where the task resumes, and what it waits for: a
- * time, signal keys, or both, whichever comes first.
+ * What a sleep waits for: a time, signal keys, or both, whichever comes first. It needs `until`, `wakeAt` or a
+ * non-empty `signals`. A task sleep (`SleepOptions`), a tool park (`AgentTool.ToolSleep`) and a `beforeTool`
+ * gate (`Hook.GateSleep`) all sleep for it.
  *
  * @category transitions
- * @since 0.0.0
+ * @since 0.4.0
  */
-export interface SleepOptions<S> {
-  /** The checkpoint the task resumes at. */
-  readonly checkpoint: S;
-  /** Epoch milliseconds on the Harness clock; the wake is `expired` with signals, `time` without. */
+export interface SleepFor {
+  /**
+   * Epoch milliseconds on the Harness clock that give up on `signals`: the wake is `expired` with signals, and
+   * every listed key that holds nothing expires, so a later delivery to it is `closed`; `time` without signals.
+   */
   readonly until?: number | undefined;
+  /**
+   * Epoch milliseconds on the Harness clock that only wake: the wake is `time`, no key expires, and the task
+   * may sleep on the same keys again. `until` wins when both are due. A `wakeAt` already past wakes at once, so
+   * each sleep computes its own from the clock.
+   */
+  readonly wakeAt?: number | undefined;
   /** Keys that end the sleep once one holds a value no wake used; the wake names it. */
   readonly signals?: ReadonlyArray<SignalKey<unknown>> | undefined;
 }
 
 /**
- * The state that ends the phase asleep until `until`, or a value under one of
- * `signals`, whichever comes first, and then resumes the task at `checkpoint`
- * with its `wake`. It needs `until` or a non-empty `signals`; a key that already
- * woke a wait or expired is refused, so a second wait for the same kind of
- * signal uses a new key. A value delivered before the sleep wakes it at once.
+ * Options of `Task.sleep`: where the task resumes, and what it waits for.
+ *
+ * @category transitions
+ * @since 0.0.0
+ */
+export interface SleepOptions<S> extends SleepFor {
+  /** The checkpoint the task resumes at. */
+  readonly checkpoint: S;
+}
+
+/**
+ * The state that ends the phase asleep until `until`, `wakeAt`, or a value
+ * under one of `signals`, whichever comes first, and then resumes the task at
+ * `checkpoint` with its `wake`. It needs `until`, `wakeAt` or a non-empty
+ * `signals`; a key that already woke a wait or expired is refused, so a second
+ * wait for the same kind of signal uses a new key. A value delivered before the
+ * sleep wakes it at once. `wakeAt` suits a check that keeps listening, such as a
+ * poll behind a webhook: the task wakes with `time` and can sleep on the same
+ * keys again. `until` and `wakeAt` must be finite numbers, `0` or more.
  *
  * @category transitions
  * @since 0.0.0
@@ -266,6 +291,7 @@ export const sleep: <const S>(options: SleepOptions<S>) => {
   readonly status: "sleeping";
   readonly checkpoint: S;
   readonly until?: number;
+  readonly wakeAt?: number;
   readonly signals?: ReadonlyArray<SignalKeyRecord>;
 } = calls.sleep;
 

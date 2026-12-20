@@ -1,16 +1,18 @@
 /**
- * The bridge: how a process inside a sandbox reaches the harness while the tool call that started it is parked.
+ * The bridge: how a process inside a sandbox reaches the harness while the tool call that started it runs.
  *
- * A request from the sandbox becomes a signal to that call's task (`BridgeSignal`), under a key the process
- * chose (`c<seq>` for a tool call, `exit` when it ends). The signal wakes the parked call, which runs the tool as a
- * keyed nested call (`executeTool`), so hooks, policies, the transcript and the live view see it, and writes the
- * reply into its `Replies` document. The host answers the HTTP request from that document.
+ * A tool call from the process is admitted as a nested call of that tool call (`Harness.executeTool`), under the
+ * key the process chose (`c<seq>`): hooks, approvals, the transcript and the live view see it as any nested call,
+ * and the parent is not woken. The kernel checks the tool against what the run admitted (`ToolContext.admit`). The
+ * host answers the HTTP request with the nested call's result. A retried request names the same key and gets the
+ * same call, so the tool runs once.
  *
- * A retried request delivers a duplicate signal and gets the same reply. The token is worth one call: it names the
- * call's task, and once the call ends its signals are refused.
+ * The process's exit is a signal (`ExitSignal`) that wakes the parked run.
+ *
+ * The token only authenticates: it names the call's task. Once the call ends, its signals and admissions are
+ * refused.
  */
 import { Harness } from "@effect-durable-harness/core/Harness";
-import * as Doc from "@effect-durable-harness/core/Doc";
 import { TaskId } from "@effect-durable-harness/core/Ids";
 import * as Signal from "@effect-durable-harness/core/Signal";
 import * as Context from "effect/Context";
@@ -18,9 +20,9 @@ import * as Effect from "effect/Effect";
 import { Base64Url } from "effect/encoding";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type { NestedToolExecutionResult } from "@effect-durable-harness/core/AgentTool";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
 /** The path under the provider's `bridgeUrl` a process posts to: `<prefix>/<taskId>/<key>`. */
 export const PATH_PREFIX = "/__harness/bridge";
@@ -35,30 +37,15 @@ export const BridgeMessage = Schema.Union([
 ]);
 export type BridgeMessage = typeof BridgeMessage.Type;
 
-export const BridgeSignal = Signal.make("sandbox.bridge", { version: 1, schema: BridgeMessage });
+/** The process ended: sent once, under `EXIT_KEY`, by the runner that started it. */
+export const ExitSignal = Signal.make("sandbox.exit", {
+  version: 1,
+  schema: Schema.Struct({ exitCode: Schema.Number }),
+});
 
 /** The key a process uses for its `seq`th tool call, and for its exit. */
 export const callKey = (seq: number): string => `c${seq}`;
 export const EXIT_KEY = "exit";
-
-/** The answer to one tool call. */
-export const Reply = Schema.Union([
-  Schema.Struct({ ok: Schema.Json }),
-  Schema.Struct({ error: Schema.String }),
-]);
-export type Reply = typeof Reply.Type;
-
-/**
- * The replies of one run, by key. Created before the process starts, so the host can watch it; retired with the
- * call's task, which ends the host's watches.
- */
-export const Replies = Doc.make("sandbox.bridge.replies", {
-  version: 1,
-  scope: "task",
-  schema: Schema.Struct({ replies: Schema.Record(Schema.String, Reply) }),
-  initial: () => ({ replies: {} }),
-  checkpointWhen: () => false,
-});
 
 /** Signs and checks bridge tokens: an HMAC of the call's task id. */
 export class BridgeSecret extends Context.Service<
@@ -141,7 +128,7 @@ export class BridgeToolFailed extends Schema.TaggedError<BridgeToolFailed>()(
   { httpApiStatus: 422 },
 ) {}
 
-/** No reply in time: the process retries with the same key and gets the reply once it is there. */
+/** No result in time: the process retries with the same key and gets the same call. */
 export class BridgeTimedOut extends Schema.TaggedError<BridgeTimedOut>()(
   "BridgeTimedOut",
   { message: Schema.String },
@@ -168,8 +155,8 @@ export interface BridgeRequest {
 }
 
 /**
- * Answers a sandbox's request: checks the token, signals the call, and for a tool call waits for its reply, at
- * most `timeout`.
+ * Answers a sandbox's request: checks the token, then signals the exit, or admits the tool call and waits for its
+ * result, at most `timeout`.
  */
 export const serve = Effect.fn("Bridge.serve")(function* (
   request: BridgeRequest,
@@ -186,27 +173,55 @@ export const serve = Effect.fn("Bridge.serve")(function* (
     return yield* new BridgeInvalid({ message: `Key ${key} does not match a ${message._tag}` });
   }
 
-  const delivered = yield* harness.signal(taskId, BridgeSignal, key, message).pipe(Effect.orDie);
-  if (delivered === "closed" || delivered === "not_found") {
-    return yield* new BridgeCallEnded({ message: "The call that started this process has ended" });
+  if (message._tag === "Exit") {
+    const delivered = yield* harness
+      .signal(taskId, ExitSignal, EXIT_KEY, { exitCode: message.exitCode })
+      .pipe(Effect.orDie);
+    if (delivered === "closed" || delivered === "not_found") return yield* ended;
+    if (delivered === "invalid") return yield* new BridgeInvalid({ message: "Invalid exit" });
+    return { ok: null };
   }
-  if (delivered === "invalid")
-    return yield* new BridgeInvalid({ message: "Invalid bridge message" });
-  if (message._tag === "Exit") return { ok: null };
 
-  // `delivered` or `duplicate` (a retry): either way the reply arrives in the run's document.
-  const answer = yield* Replies.changes(taskId).pipe(
-    Stream.map((doc) => Option.flatMap(doc, (value) => Option.fromUndefinedOr(value.replies[key]))),
-    Stream.filter(Option.isSome),
-    Stream.map((found) => found.value),
-    Stream.runHead,
+  const admission = yield* harness.executeTool(taskId, message.tool, message.args, { key }).pipe(
+    Effect.catchTag("InvalidNestedCall", (error) =>
+      Effect.fail(new BridgeInvalid({ message: error.message })),
+    ),
+    // The Session's own failures: the host answers 500 and the process retries.
+    Effect.catchTag(
+      ["CommitRejected", "ReadOnlySession", "SessionClosed", "SessionFailed", "StorageFailure"],
+      Effect.die,
+    ),
+  );
+  switch (admission._tag) {
+    case "Closed":
+    case "NotFound":
+      return yield* ended;
+    case "Refused":
+      return yield* new BridgeToolFailed({
+        message: `No tool ${message.tool} for this process`,
+      });
+  }
+  const result = yield* admission.call.result.pipe(
     Effect.timeoutOption(options?.timeout ?? 5 * 60_000),
-    Effect.map(Option.flatten),
     Effect.orDie,
   );
-  if (Option.isNone(answer)) {
-    return yield* new BridgeTimedOut({ message: "No reply: the call ended or took too long" });
+  if (Option.isNone(result)) {
+    return yield* new BridgeTimedOut({ message: "No result yet: retry with the same key" });
   }
-  if ("error" in answer.value) return yield* new BridgeToolFailed({ message: answer.value.error });
-  return answer.value;
+  if (!result.value.isError) return { ok: result.value.structuredOutput ?? null };
+  if (result.value.diagnostics.some((diagnostic) => diagnostic.code === "caller_ended")) {
+    return yield* ended;
+  }
+  return yield* new BridgeToolFailed({ message: errorText(result.value) });
 });
+
+const ended = Effect.suspend(() =>
+  Effect.fail(new BridgeCallEnded({ message: "The call that started this process has ended" })),
+);
+
+const errorText = (result: NestedToolExecutionResult): string => {
+  const messages = result.diagnostics
+    .map((diagnostic) => diagnostic.message)
+    .filter((m) => m !== "");
+  return messages.length > 0 ? messages.join("\n") : "The tool failed";
+};

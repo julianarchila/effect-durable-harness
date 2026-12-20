@@ -1,6 +1,11 @@
 /**
  * `SandboxProvider` on a Cloudflare Container owned by the Session's Durable Object. The object has one container
- * instance, so every conversation of the Session shares it: a sandbox here is per Session, not per conversation.
+ * instance, so every conversation of the Session shares it, forks included: a sandbox here is per Session, not per
+ * conversation, and conversations see each other's files and processes.
+ *
+ * The container stops once the object has been idle for `idleTimeout` (`setInactivityTimeout`); the next use starts
+ * it again, empty. A parked run wakes the object at most every eight `checkAfter`s, and each request from its process
+ * reaches the object, so a timeout longer than that keeps a running command's container up.
  *
  * The container has no internet. Its requests to `http://<bridgeHost>` are intercepted and sent to this Worker's
  * default entrypoint, which serves `BridgeRoutes` with `forward`: it hands each request to the object that owns the
@@ -21,6 +26,7 @@ import {
 } from "@effect-durable-harness/sandbox/Sandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type { ContainerClient } from "@alchemy.run/cloudflare/Containers";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -35,6 +41,11 @@ export interface CloudflareSandboxOptions {
   readonly secret: Redacted.Redacted<string>;
   /** The host the container's bridge requests go to; intercepted. Default `harness.internal`. */
   readonly bridgeHost?: string | undefined;
+  /**
+   * How long the object may be idle before its container stops. Longer than eight times the tools' `checkAfter`,
+   * or a long command's container stops under it. Default 30 minutes.
+   */
+  readonly idleTimeout?: Duration.Input | undefined;
 }
 
 const DEFAULT_HOST = "harness.internal";
@@ -168,12 +179,14 @@ const provider = (container: ContainerClient, options: CloudflareSandboxOptions)
     Effect.gen(function* () {
       const state = yield* Cloudflare.DurableObjectState;
       const bridgeHost = options.bridgeHost ?? DEFAULT_HOST;
+      const idleTimeoutMs = Duration.toMillis(options.idleTimeout ?? "30 minutes");
       const ref: SandboxRef = { provider: "cloudflare.container", id: state.id.toString() };
 
       /** Starts the container unless it runs, and routes its bridge requests here. Idempotent. */
       const ready = Host.withRuntimeContext(
         Effect.gen(function* () {
           yield* container.start({ enableInternet: false });
+          yield* container.setInactivityTimeout(idleTimeoutMs);
           const entrypoint = yield* state.exports["default"]!({ props: {} });
           // Interceptions are dropped when the container restarts: registered on every use.
           yield* container.interceptOutboundHttp(bridgeHost, entrypoint);

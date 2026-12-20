@@ -1,6 +1,6 @@
 /**
- * The sandbox's tools. `extension` is the usual entry: a `bash` tool over the conversation's sandbox, the tools
- * its programs may call, and the watchdog task runs need. `bash` and `codeMode` are its parts, for an agent that
+ * The sandbox's tools. `extension` is the usual entry: a `bash` tool over the conversation's sandbox and the tools
+ * its programs may call. `bash` and `codeMode` are its parts, for an agent that
  * composes its own.
  *
  * Both tools are durable runs (`Run`). With program tools, the sandbox gets an SDK (`harness_tools` for Python,
@@ -17,10 +17,11 @@ import { acquire, runId } from "./Sandbox.ts";
 
 /** How a run waits and what it returns. */
 export interface RunOptions {
-  /** How long a run waits for its exit before it checks on the process. Default 60 seconds. */
+  /**
+   * How long a run waits for its exit before it first checks on the process; each check that finds it running
+   * doubles the wait, up to eight times this. Default 60 seconds.
+   */
   readonly checkAfter?: Duration.Input | undefined;
-  /** How many tool calls a process may have in flight. Default 16. */
-  readonly window?: number | undefined;
   /** The output a run returns: its tail beyond this. Default 50 KiB. */
   readonly maxOutputBytes?: number | undefined;
 }
@@ -44,7 +45,6 @@ export interface BashOptions extends RunOptions, ProgramOptions {}
 
 const runOptions = (options: RunOptions) => ({
   checkAfterMs: Duration.toMillis(options.checkAfter ?? "60 seconds"),
-  window: options.window ?? 16,
   maxOutputBytes: options.maxOutputBytes ?? 50 * 1024,
 });
 
@@ -175,13 +175,12 @@ export interface ExtensionOptions<Tools extends ReadonlyArray<AgentTool.Any>> ex
   readonly codeMode?: boolean | undefined;
 }
 
-/** `bash` over the conversation's sandbox, the tools its programs call, and the watchdog task runs need. */
+/** `bash` over the conversation's sandbox, and the tools its programs call. */
 export const extension = <const Tools extends ReadonlyArray<AgentTool.Any> = readonly []>(
   options: ExtensionOptions<Tools> = {},
 ) => {
   const tools = options.tools ?? [];
   return Extension.make(options.name ?? "sandbox", {
-    tasks: [Run.Watchdog],
     tools: [
       bash(options),
       ...(options.codeMode === true
@@ -189,7 +188,6 @@ export const extension = <const Tools extends ReadonlyArray<AgentTool.Any> = rea
             codeMode({
               tools,
               checkAfter: options.checkAfter,
-              window: options.window,
               maxOutputBytes: options.maxOutputBytes,
             }),
           ]

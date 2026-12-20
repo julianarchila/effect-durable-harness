@@ -4,7 +4,7 @@ import * as Test from "@alchemy.run/test/Vitest";
 import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import type { SessionStatus } from "../src/protocol.ts";
-import { PAGES, readings } from "../src/sensors.ts";
+import { readings } from "../src/sensors.ts";
 import { crash, eventually, submit } from "./support.ts";
 
 /**
@@ -66,7 +66,7 @@ test(
     expect(current.results[0]?.text).toMatch(
       new RegExp(`^${count} readings, report \\d+:report\\n\\n\\[exit code 0\\]$`, "u"),
     );
-    expect(current.results[0]?.details).toMatchObject({ calls: PAGES + 1, status: "exited" });
+    expect(current.results[0]?.details).toMatchObject({ status: "exited", exitCode: 0 });
     expect(current.reports).toEqual([
       {
         id: expect.stringMatching(/^\d+:report$/u),
@@ -107,6 +107,30 @@ test(
       expect(text).toContain("The sandbox lost this process");
       expect(current.reports).toEqual([]);
     }
+  }),
+  { timeout: 300_000 },
+);
+
+const ERRORS = `from harness_tools import ToolError, call, tools
+try:
+    tools.get_sensor_readings(sensor="nope", page=1)
+except ToolError as e:
+    print("failed:", e)
+try:
+    call("bash", {"command": "true"})
+except ToolError as e:
+    print("refused:", e)`;
+
+test(
+  "a tool's failure and a tool the run did not admit reach the program as ToolError",
+  Effect.gen(function* () {
+    const { url } = yield* stack;
+    const name = sessionName("errors");
+    yield* submit(url, name, python(ERRORS));
+    const current = yield* eventually(url, name, settled(1));
+    expect(current.results[0]?.text).toBe(
+      "failed: No page 1 of sensor nope\nrefused: No tool bash for this process\n\n[exit code 0]",
+    );
   }),
   { timeout: 300_000 },
 );

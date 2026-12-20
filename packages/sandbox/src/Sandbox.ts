@@ -92,8 +92,9 @@ export class SandboxProvider extends Context.Service<
 >()("@effect-durable-harness/sandbox/Sandbox/SandboxProvider") {}
 
 /**
- * The conversation's sandbox. A fork starts without one (`initial`): two conversations writing one filesystem
- * would see each other's changes, so a fork gets its own sandbox on first use.
+ * The conversation's sandbox. A fork starts without one (`initial`) and asks the provider for its own on first use,
+ * empty: a fork does not copy its parent's files. A provider with one sandbox per host object (Cloudflare) returns
+ * the same sandbox to every conversation, so there conversations and forks share one filesystem.
  */
 export const SandboxDoc = Doc.make("sandbox.conversation", {
   version: 1,

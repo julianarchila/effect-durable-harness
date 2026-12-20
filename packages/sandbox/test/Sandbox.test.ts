@@ -6,6 +6,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Signal from "@effect-durable-harness/core/Signal";
 import * as Bridge from "../src/Bridge.ts";
 import * as Memory from "../src/Memory.ts";
 import { SandboxDoc } from "../src/Sandbox.ts";
@@ -62,6 +63,24 @@ const SaveNote = AgentTool.make("save_note", {
     }),
 });
 
+/** What `approve` waits for: a person's answer, delivered as a signal to its own task. */
+const Approval = Signal.make("test.approval", { version: 1, schema: Schema.Null });
+
+/** Parks until approved, as a tool behind a person's approval would: the program waits on it. */
+const Approve = AgentTool.make("approve", {
+  description: "Waits for a person's approval.",
+  parameters: Schema.Struct({}),
+  callers: ["tools"],
+  replay: "safe",
+  execute: (_args, call) =>
+    Effect.gen(function* () {
+      const answer = yield* call.readSignal(Approval, "ok");
+      if (Option.isSome(answer)) return AgentTool.text("approved");
+      count("approve");
+      return AgentTool.sleep({ checkpoint: null, signals: [Approval.key("ok")] });
+    }),
+});
+
 /** Registered, but not one of the program's tools. */
 const Hidden = AgentTool.make("hidden", {
   description: "Not for programs.",
@@ -109,6 +128,24 @@ const programs = (gate: Deferred.Deferred<void>) =>
         Effect.as(0),
       ),
     hang: () => Effect.never,
+    many: (process) =>
+      Effect.gen(function* () {
+        const pages = Array.from({ length: 40 }, (_, index) => index + 1);
+        // All in flight at once: more than the 16 keys the run used to listen on.
+        const results = yield* Effect.forEach(
+          pages,
+          (page) => process.callTool("get_readings", { sensor: "t1", page }),
+          { concurrency: "unbounded" },
+        );
+        yield* process.print(`${results.length} calls\n`);
+        return 0;
+      }).pipe(Effect.orDie),
+    approval: (process) =>
+      Effect.gen(function* () {
+        const answer = yield* process.callTool("approve", {});
+        yield* process.print(`${String(answer)}\n`);
+        return 0;
+      }).pipe(Effect.orDie),
   }) satisfies Record<string, Memory.Interpreter>;
 
 /** Runs a command: `bash` commands by their text, programs by the code file they name. */
@@ -133,7 +170,7 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
     const gate = yield* Deferred.make<void>();
     const sandboxes = yield* Memory.make(interpreter(gate));
     const sandbox = Tools.extension({
-      tools: [GetReadings, SaveNote],
+      tools: [GetReadings, SaveNote, Approve],
       codeMode: true,
       checkAfter: options.checkAfterMs ?? 60_000,
     });
@@ -144,6 +181,8 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
       sum: { tool: "run_in_sandbox", args: { language: "python", code: "sum" } },
       gated: { tool: "run_in_sandbox", args: { language: "python", code: "gated" } },
       forbidden: { tool: "run_in_sandbox", args: { language: "python", code: "forbidden" } },
+      many: { tool: "run_in_sandbox", args: { language: "python", code: "many" } },
+      approval: { tool: "run_in_sandbox", args: { language: "python", code: "approval" } },
       hang: { tool: "run_in_sandbox", args: { language: "python", code: "hang" } },
     });
     const store = yield* storage;
@@ -196,7 +235,7 @@ describe("Sandbox", () => {
       assert.strictEqual(textOf(result), "total=129\n\n[exit code 0]");
       assert.deepStrictEqual(runs, { get_readings: 3, save_note: 1 });
       // SAFETY: a run's details are `RunDetails`, an object.
-      assert.deepInclude(result!.details as object, { calls: 4, status: "exited" });
+      assert.deepInclude(result!.details as object, { status: "exited", exitCode: 0 });
       yield* opened.close;
     }),
   );
@@ -244,7 +283,7 @@ describe("Sandbox", () => {
   );
 
   it.live(
-    "answers a retried request from the same reply, and refuses a bad token and an ended call",
+    "answers a retried request with the same nested call, and refuses a bad token and an ended call",
     () =>
       Effect.gen(function* () {
         const { gate, openHarness } = yield* fixture();
@@ -315,6 +354,46 @@ describe("Sandbox", () => {
       yield* opened.close;
     }),
   );
-});
+  it.live("admits more tool calls in flight than the run once listened for, each run once", () =>
+    Effect.gen(function* () {
+      const { openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      const submission = yield* opened.root.submit({ type: "input", content: "many" });
+      yield* submission.await.pipe(Effect.timeout("10 seconds"));
+      const [result] = yield* toolResults(opened.root);
+      assert.strictEqual(textOf(result), "40 calls\n\n[exit code 0]");
+      assert.strictEqual(runs["get_readings"], 40);
+      yield* opened.close;
+    }),
+  );
 
-void SandboxDoc;
+  it.live(
+    "a program waiting on a tool that parks holds no invocation: the run and the tool both sleep",
+    () =>
+      Effect.gen(function* () {
+        const { openHarness } = yield* fixture();
+        const opened = yield* openHarness;
+        const submission = yield* opened.root.submit({ type: "input", content: "approval" });
+        const sleepingTools = Effect.map(opened.harness.inspect, (inspection) =>
+          inspection.tasks.filter(
+            (task) => task.record.kind === "core.tool" && task.state.kind === "sleeping",
+          ),
+        );
+        // The run parks on its exit, and `approve` parks on its signal, admitted from the program.
+        yield* waitFor(Effect.map(sleepingTools, (tasks) => tasks.length === 2));
+        const inspection = yield* opened.harness.inspect;
+        assert.isFalse(
+          inspection.tasks.some((task) => task.state.kind === "running"),
+          "no task runs while the program waits",
+        );
+        const [, approve] = yield* sleepingTools;
+        const delivered = yield* opened.harness.signal(approve!.record.id, Approval, "ok", null);
+        assert.strictEqual(delivered, "delivered");
+        yield* submission.await.pipe(Effect.timeout("5 seconds"));
+        const [result] = yield* toolResults(opened.root);
+        assert.strictEqual(textOf(result), "approved\n\n[exit code 0]");
+        assert.strictEqual(runs["approve"], 1);
+        yield* opened.close;
+      }),
+  );
+});

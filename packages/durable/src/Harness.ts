@@ -103,7 +103,7 @@ export type BlockedReason = "missing_task" | "task_too_old" | "migration_failed"
 
 /**
  * One live task with its derived state: `pending` for a task the next reservation can take,
- * `sleeping` until its `until`.
+ * `sleeping` until its `until` or `wakeAt`.
  *
  * @category models
  * @since 0.0.0
@@ -114,8 +114,11 @@ export interface TaskInspection {
     | { readonly kind: "running" }
     | { readonly kind: "pending"; readonly migrates: boolean }
     | { readonly kind: "waiting"; readonly on: ReadonlyArray<TaskId> }
-    /** Asleep until the Harness clock reaches `until`; absent for a sleep that waits only for signals. */
-    | { readonly kind: "sleeping"; readonly until?: number }
+    /**
+     * Asleep until the Harness clock reaches `until` (which expires the sleep's keys) or `wakeAt` (which only
+     * wakes it); both absent for a sleep that waits only for signals.
+     */
+    | { readonly kind: "sleeping"; readonly until?: number; readonly wakeAt?: number }
     /** Outcome held until its ordinary owned work drains. */
     | { readonly kind: "completing" }
     | {

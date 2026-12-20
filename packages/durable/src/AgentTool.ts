@@ -41,13 +41,14 @@ import type {
 } from "./Session.ts";
 import type { ConversationNotFound } from "./SessionError.ts";
 import type { JoinPolicy, WakeReason } from "./Records.ts";
-import type { InvalidSignal, Signal, SignalKey, SignalState } from "./Signal.ts";
+import type { InvalidSignal, Signal, SignalState } from "./Signal.ts";
 import type { ToolExecutionMode } from "./Settings.ts";
 import type {
   ConversationHandle,
   RuntimeDocumentError,
   RuntimeReadError,
   SettledTask,
+  SleepFor,
   Task,
   TaskMemo,
   TaskOptions,
@@ -135,18 +136,14 @@ export interface ToolExecutionResult<
 }
 
 /**
- * What a park sleeps for: until the Harness clock reaches `until`, or a value under one of `signals` that no wake
- * used, whichever comes first. It needs `until` or a non-empty `signals`.
+ * What a park sleeps for (`Task.SleepFor`), and the checkpoint its next run reads.
  *
  * @category parks
  * @since 0.0.0
  */
-export interface ToolSleep {
+export interface ToolSleep extends SleepFor {
   /** What the next run reads as `ToolContext.checkpoint`. */
   readonly checkpoint?: Schema.Json | undefined;
-  /** Epoch milliseconds on the Harness clock. */
-  readonly until?: number | undefined;
-  readonly signals?: ReadonlyArray<SignalKey<unknown>> | undefined;
 }
 
 /**

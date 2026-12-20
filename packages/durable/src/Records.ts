@@ -311,10 +311,10 @@ export const SignalKeyRecord = Schema.Struct({ signal: Schema.String, key: Schem
 export type SignalKeyRecord = typeof SignalKeyRecord.Type;
 
 /**
- * Why parked work runs again, as the reservation that woke it recorded: `time` (the sleep's `until`, no
- * signals listed), `expired` (`until` came before any listed signal), `signal` (the key whose value woke it;
- * read the value with `readSignal`), `tasks` (the terminal tasks of the wait's `on` at the reservation). Kept
- * until the task commits another checkpoint, parks, or ends.
+ * Why parked work runs again, as the reservation that woke it recorded: `time` (the sleep's `until` with no
+ * signals listed, or its `wakeAt`, which expires no key), `expired` (`until` came before any listed signal),
+ * `signal` (the key whose value woke it; read the value with `readSignal`), `tasks` (the terminal tasks of the
+ * wait's `on` at the reservation). Kept until the task commits another checkpoint, parks, or ends.
  *
  * @category tasks
  * @since 0.0.0
@@ -358,13 +358,16 @@ export const LiveTaskState = Schema.Union([
     policy: JoinPolicy,
   }),
   /**
-   * Parked without an invocation until the Harness clock reaches `until`, or one of `signals` holds a value no
-   * wake used, whichever comes first; then resumes at `checkpoint`. Needs `until` or a non-empty `signals`.
+   * Parked without an invocation until the Harness clock reaches `until` or `wakeAt`, or one of `signals` holds a
+   * value no wake used, whichever comes first; then resumes at `checkpoint`. `until` gives up on the listed keys
+   * (they expire); `wakeAt` only wakes, and the keys keep listening. Needs `until`, `wakeAt` or a non-empty
+   * `signals`.
    */
   Schema.Struct({
     status: Schema.Literal("sleeping"),
     checkpoint: Schema.Json,
     until: Schema.optionalKey(Schema.Number),
+    wakeAt: Schema.optionalKey(Schema.Number),
     signals: Schema.optionalKey(Schema.Array(SignalKeyRecord)),
   }),
 ]);

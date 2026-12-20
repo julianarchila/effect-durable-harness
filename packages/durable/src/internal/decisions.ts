@@ -435,7 +435,7 @@ export const endedByCrashesMessage = (state: Task.NextTaskState<Json, Json>): st
 
 /**
  * A sleeping record that cannot wake yet: no abort mark, no gate wake, no listed key with a value no wake used,
- * `until` not reached.
+ * neither `until` nor `wakeAt` reached.
  */
 export const asleep = (
   index: OwnershipIndex,
@@ -449,9 +449,14 @@ export const asleep = (
   !index.gateWakes.has(record.id) &&
   !SignalMemos.sleepDue(record.state, SignalMemos.memosOf(record), now);
 
+/** Whether `at` is set but is not a time in milliseconds on the Harness clock. */
+const notTime = (at: number | undefined): boolean =>
+  at !== undefined && (!Number.isFinite(at) || at < 0);
+
 /**
- * Why a `sleeping` state is refused, if it is: its `until` is not a time in milliseconds on the Harness clock,
- * it waits for nothing, one of its keys already served a wait or expired, or an abort handler sleeps.
+ * Why a `sleeping` state is refused, if it is: its `until` or `wakeAt` is not a time in milliseconds on the
+ * Harness clock, it waits for nothing, one of its keys already served a wait or expired, or an abort handler
+ * sleeps.
  */
 export const invalidSleep = (
   mode: "run" | "abort",
@@ -459,9 +464,11 @@ export const invalidSleep = (
   next: Sleeping,
 ): string | undefined => {
   if (mode === "abort") return `Abort handler of task ${current.id} cannot sleep`;
-  const until = next.until;
-  if (until !== undefined && (!Number.isFinite(until) || until < 0)) {
-    return `Task ${current.id} cannot sleep until ${until}: not a time in milliseconds`;
+  if (notTime(next.until)) {
+    return `Task ${current.id} cannot sleep until ${next.until}: not a time in milliseconds`;
+  }
+  if (notTime(next.wakeAt)) {
+    return `Task ${current.id} cannot wake at ${next.wakeAt}: not a time in milliseconds`;
   }
   return SignalMemos.invalidSleep(next, SignalMemos.memosOf(current), current.id);
 };
@@ -474,8 +481,9 @@ export interface Woke {
 
 /**
  * How a run-mode reservation ends a record's wait or sleep: a wait's wake names the terminal tasks of its
- * `on` (all of them unless `any`); a sleep's, the key that woke it, consumed, or its deadline, with the keys
- * that hold nothing expired. None for a record that neither waits nor sleeps.
+ * `on` (all of them unless `any`); a sleep's, the key that woke it, consumed, or its `until`, with the keys
+ * that hold nothing expired, or its `wakeAt`, which expires none. None for a record that neither waits nor
+ * sleeps.
  */
 export const wokeOf = (
   index: OwnershipIndex,

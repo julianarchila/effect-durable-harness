@@ -1923,14 +1923,16 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
           }
         }
       }
-      // The earliest sleep not yet due; only `index.sleeping` holds sleeping tasks. A sleep without `until`
-      // waits only for signals, which a delivery's commit wakes.
+      // The earliest sleep not yet due; only `index.sleeping` holds sleeping tasks. A sleep without `until` or
+      // `wakeAt` waits only for signals, which a delivery's commit wakes.
       let deadline: number | undefined;
       for (const id of index.sleeping) {
         const record = index.live.get(id);
         if (record === undefined || !Decisions.asleep(index, record, at)) continue;
-        const until = record.state.until;
-        if (until !== undefined && (deadline === undefined || until < deadline)) deadline = until;
+        const wakeTime = SignalMemos.sleepWakeTime(record.state);
+        if (wakeTime !== undefined && (deadline === undefined || wakeTime < deadline)) {
+          deadline = wakeTime;
+        }
       }
       // Every invocation is active work, also one that waits in memory for a task: losing it is a crash.
       return { due: isDue, deadline, active: invocations.size > 0 };
@@ -1990,7 +1992,7 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
 
     /**
      * The sleep loop's pass: sleeps until `sleepAt`, or until it changes, and then makes due sleeps runnable. It
-     * rechecks the clock through `wakeDue`, so a wake before a sleep's `until` runs nothing; the next wake
+     * rechecks the clock through `wakeDue`, so a wake before a sleep's `until` or `wakeAt` runs nothing; the next wake
      * arms it again.
      */
     // A `Clock` sleep on a fiber of the Harness's scope instead of a `setTimer` timer; it keeps the process alive,
@@ -2704,8 +2706,10 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
       const on = Decisions.waitingOn(index, record);
       if (on.length > 0) return { kind: "waiting", on };
       if (Decisions.asleep(index, record, now())) {
-        const until = record.state.until;
-        return until === undefined ? { kind: "sleeping" } : { kind: "sleeping", until };
+        const sleeping: SleepingInspection = { kind: "sleeping" };
+        if (record.state.until !== undefined) sleeping.until = record.state.until;
+        if (record.state.wakeAt !== undefined) sleeping.wakeAt = record.state.wakeAt;
+        return sleeping;
       }
       const fit = Decisions.fitOf(definitions, record);
       if ("reason" in fit) return { kind: "blocked", reason: fit.reason, message: fit.message };
@@ -2942,6 +2946,13 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
   });
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
+
+/** A `sleeping` inspection under construction: `until` and `wakeAt` are set only when present. */
+interface SleepingInspection {
+  readonly kind: "sleeping";
+  until?: number;
+  wakeAt?: number;
+}
 
 const NO_KEYS: ReadonlyArray<string> = [];
 

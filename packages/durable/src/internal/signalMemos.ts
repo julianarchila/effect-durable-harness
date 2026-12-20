@@ -46,7 +46,8 @@ export interface Delivery {
 
 /**
  * Decides a delivery to `record`: the result, and the record to write when it changes, with the value stored,
- * or the key marked expired when the task sleeps on it past its deadline.
+ * or the key marked expired when the task sleeps on it past its `until`. A passed `wakeAt` expires nothing: it
+ * only wakes the task, which keeps listening.
  */
 export const deliver = <T>(
   record: TaskRecord | undefined,
@@ -133,8 +134,12 @@ export const invalidSleep = (
   memos: Memos | undefined,
   task: number,
 ): string | undefined => {
-  if (state.until === undefined && (state.signals === undefined || state.signals.length === 0)) {
-    return `Task ${task} cannot sleep without until or signals`;
+  if (
+    state.until === undefined &&
+    state.wakeAt === undefined &&
+    (state.signals === undefined || state.signals.length === 0)
+  ) {
+    return `Task ${task} cannot sleep without until, wakeAt or signals`;
   }
   for (const listed of state.signals ?? []) {
     const stored = memoOf(memos, signalMemoName(listed.signal, listed.key));
@@ -149,14 +154,29 @@ export const invalidSleep = (
   return undefined;
 };
 
-/** Whether a sleep can wake now: a listed key holds a value no wake used, or its deadline came. */
-export const sleepDue = (state: Sleeping, memos: Memos | undefined, now: number): boolean =>
-  readyKey(state, memos) !== undefined || (state.until !== undefined && state.until <= now);
+/**
+ * When a sleep wakes by time: the earlier of `until` and `wakeAt`; none for a sleep that waits only for signals.
+ * Due checks and host wakeups use it, so a sleep's clock wake is never missed whichever field holds it.
+ */
+export const sleepWakeTime = (state: Sleeping): number | undefined => {
+  const until = state.until;
+  const wakeAt = state.wakeAt;
+  if (until === undefined) return wakeAt;
+  return wakeAt === undefined ? until : Math.min(until, wakeAt);
+};
+
+/** Whether a sleep can wake now: a listed key holds a value no wake used, or its `until` or `wakeAt` came. */
+export const sleepDue = (state: Sleeping, memos: Memos | undefined, now: number): boolean => {
+  if (readyKey(state, memos) !== undefined) return true;
+  const at = sleepWakeTime(state);
+  return at !== undefined && at <= now;
+};
 
 /**
  * The wake of a sleep that can wake now, and the memos the waking reservation writes: the first listed key
- * holding a value no wake used, marked consumed; otherwise the deadline, with every listed key that holds
- * nothing marked expired. None when the sleep cannot wake yet.
+ * holding a value no wake used, marked consumed; otherwise `until`, with every listed key that holds nothing
+ * marked expired; otherwise `wakeAt`, which marks nothing, so the keys keep listening. None when the sleep cannot
+ * wake yet.
  */
 export const sleepWake = (
   state: Sleeping,
@@ -170,16 +190,20 @@ export const sleepWake = (
       memos: { [ready.name]: { ...ready.stored, consumed: true } },
     };
   }
-  if (state.until === undefined || state.until > now) return undefined;
-  if (state.signals === undefined || state.signals.length === 0) {
+  if (state.until !== undefined && state.until <= now) {
+    if (state.signals === undefined || state.signals.length === 0) {
+      return { wake: { reason: "time" }, memos: {} };
+    }
+    const expired: Record<string, Json> = {};
+    for (const listed of state.signals) {
+      const name = signalMemoName(listed.signal, listed.key);
+      if (memoOf(memos, name) === undefined) expired[name] = { expired: true };
+    }
+    return { wake: { reason: "expired" }, memos: expired };
+  }
+  if (state.wakeAt !== undefined && state.wakeAt <= now)
     return { wake: { reason: "time" }, memos: {} };
-  }
-  const expired: Record<string, Json> = {};
-  for (const listed of state.signals) {
-    const name = signalMemoName(listed.signal, listed.key);
-    if (memoOf(memos, name) === undefined) expired[name] = { expired: true };
-  }
-  return { wake: { reason: "expired" }, memos: expired };
+  return undefined;
 };
 
 /** A listed key holding a value no wake used, with its memo's name and stored value. */

@@ -299,6 +299,56 @@ describeEachBackend("a beforeTool sleep", (backend) => {
     ),
   );
 
+  it.effect(
+    "wakes the gates at wakeAt without expiring the key, so a later approval runs the call",
+    () =>
+      run(backend)(
+        Effect.gen(function* () {
+          const setup = chatSetup();
+          const runs = { count: 0 };
+          const passes = { count: 0 };
+          const checking = Extension.make({
+            name: "checking",
+            hooks: [
+              Hook.tool({
+                beforeTool: (_gated, api) =>
+                  Effect.gen(function* () {
+                    passes.count++;
+                    const state = Option.getOrUndefined(yield* api.readSignal(Approval, "check"));
+                    if (state !== undefined && "value" in state) return undefined;
+                    // The first pass also checks back an hour later; later passes only listen.
+                    const wakeAt =
+                      passes.count === 1 ? (yield* api.now) + 60 * 60 * 1000 : undefined;
+                    return { sleep: { signals: [Approval.key("check")], wakeAt } };
+                  }),
+              }),
+            ],
+          });
+          setup.faux.setResponses([call(), DONE]);
+          const { harness, root } = yield* open(yield* controlledStorage, setup, [
+            tools(runs),
+            checking,
+          ]);
+          const submission = yield* root.submit({ type: "input", content: "go" });
+          const id = yield* gatedTask(harness, root);
+          const state = Option.getOrUndefined(yield* harness.harness.getTask(id))?.state;
+          assert.isNumber(state?.status === "sleeping" ? state.wakeAt : undefined);
+          yield* TestClock.adjust(60 * 60 * 1000);
+          yield* harness.harness.resume;
+          yield* waitFor(Effect.sync(() => passes.count === 2));
+          yield* gatedTask(harness, root);
+          assert.strictEqual(runs.count, 0);
+          assert.strictEqual(
+            yield* harness.harness.signal(id, Approval, "check", { allow: true }),
+            "delivered",
+          );
+          assert.strictEqual((yield* settle(submission)).status, "done");
+          assert.deepStrictEqual([passes.count, runs.count], [3, 1]);
+          yield* harness.close;
+        }),
+      ),
+  );
+
   it.effect("ends the call invalid_park when the sleep waits for nothing", () =>
     run(backend)(
       Effect.gen(function* () {

@@ -1140,9 +1140,16 @@ export const cases: ReadonlyArray<ConformanceCase> = [
         ...pendingTask(a, rootId),
         state: { status: "sleeping", checkpoint: { phase: "next" }, signals },
       };
+      // Both deadlines: `wakeAt` round-trips beside `until`.
       const onBoth: TaskRecord = {
         ...pendingTask(b, rootId),
-        state: { status: "sleeping", checkpoint: { phase: "next" }, until: 61_000, signals },
+        state: {
+          status: "sleeping",
+          checkpoint: { phase: "next" },
+          until: 61_000,
+          wakeAt: 31_000,
+          signals,
+        },
         memos,
       };
       const any: TaskRecord = {

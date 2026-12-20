@@ -78,7 +78,7 @@ export const isRecord = (value: Schema.Json | undefined): value is JsonRecord =>
 /** Structural JSON equality; object key order does not matter. */
 export const jsonEqual = (a: Schema.Json, b: Schema.Json): boolean => {
   if (a === b) return true;
-  if (!Predicate.isObject(a) || !Predicate.isObject(b)) return false;
+  // Arrays first: `Predicate.isObject` is false for them.
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
       Array.isArray(a) &&
@@ -87,6 +87,7 @@ export const jsonEqual = (a: Schema.Json, b: Schema.Json): boolean => {
       a.every((item: Schema.Json, index) => jsonEqual(item, b[index]))
     );
   }
+  if (!Predicate.isObject(a) || !Predicate.isObject(b)) return false;
   // SAFETY: neither is an array, so both are JSON objects.
   const left = a as Schema.JsonObject;
   // SAFETY: as `left`.

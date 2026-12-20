@@ -51,7 +51,7 @@ import * as scheduler from "./scheduler.ts";
 import { scanAll } from "./scan.ts";
 import * as session from "./session.ts";
 import * as Submissions from "./submissions.ts";
-import { gatedCall, keepsChildren, ToolTask, toolErrorMessage } from "./tool.ts";
+import { executeNestedCall, gatedCall, keepsChildren, ToolTask, toolErrorMessage } from "./tool.ts";
 import type { Reporter } from "./report.ts";
 import * as telemetry from "./telemetry.ts";
 import { addUsageState } from "./usage.ts";
@@ -526,6 +526,25 @@ export const make = <const X extends ReadonlyArray<Extension.Any>, R = never, E 
           Effect.catchTag("StorageRequestError", (error) => Effect.die(error)),
           Effect.withSpan("Harness.signal", {
             attributes: { "durable.task.id": taskId, "durable.signal.name": signal.name },
+          }),
+        ),
+      executeTool: (parent, name, args, nestedOptions) =>
+        runningTasks(
+          Effect.suspend(() => {
+            // Enables scheduling, then decides and admits in one commit.
+            opened.resume();
+            return executeNestedCall(
+              {
+                commit: (change) => kernel.commitWith(change),
+                awaitTask: (id) => harness.awaitTask(id),
+                snapshot: kernel.snapshot,
+              },
+              { parent, name, args, key: nestedOptions.key, progress: nestedOptions.progress },
+            );
+          }),
+        ).pipe(
+          Effect.withSpan("Harness.executeTool", {
+            attributes: { "durable.task.id": parent, "durable.tool.name": name },
           }),
         ),
       getTask: <R>(id: TaskId<R>) =>

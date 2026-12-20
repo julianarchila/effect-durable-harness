@@ -296,8 +296,9 @@ export const NestedCallDoc = Doc.family("core.tool.nested-call", {
 });
 
 /**
- * A nested call `executeTool` refused: a bad explicit key, or a key already used for another tool or other
- * arguments.
+ * A nested call `executeTool` or `Harness.executeTool` refused: a bad explicit key, or a key already used for
+ * another tool or other arguments. Also an `admit` that declares other tools than the call already admits, and a
+ * nested call, task or admission started from `cancel`.
  *
  * @category results
  * @since 0.0.0
@@ -342,7 +343,19 @@ export type CreateTaskOptions = Omit<TaskOptions, "conversationId"> & {
 };
 
 /**
- * A nested call started without waiting (`executeTool` with `wait: false`).
+ * Options of `ToolContext.admit`.
+ *
+ * @category context
+ * @since 0.4.0
+ */
+export interface AdmitOptions {
+  /** The tools outside callers may run as nested calls of this call; order and duplicates do not matter. */
+  readonly tools: ReadonlyArray<string>;
+}
+
+/**
+ * A nested call started without waiting (`executeTool` with `wait: false`). One admitted from outside is an
+ * `AdmittedCall` (`Harness.executeTool`).
  *
  * @category context
  * @since 0.0.0
@@ -452,8 +465,8 @@ export interface OutputWindow {
 }
 
 /**
- * The capabilities of one tool call. `output`, `retainedOutput`, `diagnostic`, `details` and `executeTool` are
- * refused with `TaskError` (`InvocationEnded`) once `execute` has returned. The other operations, such as
+ * The capabilities of one tool call. `output`, `retainedOutput`, `diagnostic`, `details`, `executeTool` and
+ * `admit` are refused with `TaskError` (`InvocationEnded`) once `execute` has returned. The other operations, such as
  * commits, memos, task creation and reads, work until the call's invocation ends, so a fiber the tool left
  * running may still use them; after that they fail with `TaskError` (`InvocationEnded`) too.
  *
@@ -569,6 +582,16 @@ export class ToolContext extends Context.Service<
      * Runs tool `name` as a nested call of this one and waits for its result. See `ExecuteTool`.
      */
     readonly executeTool: ExecuteTool;
+    /**
+     * Lets outside callers run `tools` as nested calls of this call (`Harness.executeTool`), for external work
+     * the call started, such as a process in a sandbox, that asks to run the agent's tools while the call is
+     * parked or running, until it settles. One commit on the call's task; the consent stands while the task is live, across parks, wakes and
+     * restarts, and ends with the call. Declaring the same set again succeeds; another set fails with
+     * `InvalidNestedCall`, as does `admit` in `cancel`.
+     */
+    readonly admit: (
+      options: AdmitOptions,
+    ) => Effect.Effect<void, TaskError | CommitError | InvalidNestedCall>;
   }
 >()("@effect-durable-harness/core/AgentTool/ToolContext") {}
 
@@ -626,6 +649,10 @@ export interface NamedTool<Structured extends Schema.Json> {
  * on its task (`AgentTool.wait`); waiting holds the invocation as long as the nested call takes, also while it is
  * parked. After a wake the same position may name another call, so a call without an explicit key fails with
  * `InvalidNestedCall`.
+ *
+ * A call that declared it with `ToolContext.admit` also gets nested calls an outside caller makes with
+ * `Harness.executeTool` until it settles, parked or running; they are the same nested calls, under the same keys,
+ * so a later `executeTool` with such a key, tool and arguments finds the call.
  *
  * @category context
  * @since 0.0.0

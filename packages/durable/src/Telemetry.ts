@@ -1,12 +1,12 @@
 /**
- * The kernel's telemetry vocabulary: the content-free spans, span events and
+ * The kernel's telemetry vocabulary: the spans, span events and
  * metrics the Harness records through Effect's `Tracer` and `Metric`, and the trace carrier it stores on
  * submissions and tasks.
  *
  * The kernel never chooses an exporter: a host provides a `Tracer` (`Cloudflare.Telemetry()` in
  * `@effect-durable-harness/cloudflare`, `OtlpTracer` elsewhere) and reads the metrics from Effect's `MetricRegistry`. Every
- * attribute is a scalar that names a durable record or a fixed category; no prompt, model output, tool payload or
- * error message is recorded as an attribute or event.
+ * attribute is a scalar. The `durable.*` attributes name a durable record or a fixed category; content (prompts, model
+ * output, tool payloads) is recorded only on the GenAI spans, and only when the consumer opts in.
  *
  * **Spans**
  *
@@ -31,18 +31,85 @@
  * - `durable.checkpoint` (`durable.phase.name`): the running checkpoint's phase changed inside a phase.
  * - `durable.report` (`durable.report.type`, `durable.report.reason`, `durable.report.extension`, `durable.task.id`): a report.
  *
- * **Model requests** follow Effect AI's conventions, OpenTelemetry's GenAI attributes (`effect/ai/Telemetry`):
- * `durable.generation.request` is one model request, a child of the `request` phase,
- * with `gen_ai.provider.name`, `gen_ai.operation.name` (`chat`), `gen_ai.request.model`, `gen_ai.response.id`,
- * `gen_ai.response.model`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens` and
- * `gen_ai.usage.output_tokens`, besides `durable.task.id`, `durable.conversation.id` and `durable.generation.attempt`. Never
- * the messages. A request that ends with stop reason `error` exits with a failure.
+ * **GenAI spans** follow the OpenTelemetry GenAI semantic conventions (v1.37–v1.41, the version GenAI backends read
+ * today), so any exporter that reads them shows the agent with no translation. Each also keeps its `durable.*` attributes.
+ *
+ * - `invoke_agent {agent}` (internal): one run of a conversation, from its first generation phase in the process until
+ *   no generation task of the conversation is live; the run's phases, model requests and tool calls are its
+ *   descendants. A run that a restart or an eviction resumes opens a new one in the same trace
+ *   (`durable.phase.resumed`), and the old one is never exported. `gen_ai.operation.name` (`invoke_agent`),
+ *   `gen_ai.agent.name`, `gen_ai.conversation.id` (once a model request ran), `durable.task.id`,
+ *   `durable.conversation.id`.
+ * - `chat {model}` (client): one model request, a child of the `request` phase, with `gen_ai.operation.name` (`chat`),
+ *   `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.id`, `gen_ai.response.model`,
+ *   `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens` (cached tokens included),
+ *   `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`,
+ *   `gen_ai.usage.reasoning.output_tokens`, `durable.usage.cost`, the identity attributes, `durable.task.id`,
+ *   `durable.conversation.id` and `durable.generation.attempt`. A request that ends with stop reason `error` exits with
+ *   a failure.
+ * - `execute_tool {tool}` (internal): one tool call's execution, with `gen_ai.operation.name` (`execute_tool`),
+ *   `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.type` (`function`), the identity attributes,
+ *   `durable.task.id`, `durable.tool.name` and `durable.tool.call_id`.
+ *
+ * `gen_ai.conversation.id` is the conversation's provider session (`ProviderSession`): stable across restarts, new for
+ * a fork. `gen_ai.agent.name` comes from {@link GenAI}, and is left out without one.
+ *
+ * **Content** is recorded only when the consumer opts in ({@link GenAI} `captureContent`), as JSON strings in the
+ * GenAI message format: `gen_ai.input.messages`, `gen_ai.system_instructions`, `gen_ai.tool.definitions` and
+ * `gen_ai.output.messages` on `chat`; `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` on `execute_tool`.
+ * Images are replaced by a placeholder. Without the opt-in no prompt, model output or tool payload is recorded.
  *
  * @since 0.0.0
  */
+import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
+
+/**
+ * What the GenAI spans record beyond the kernel's own facts: the consumer's choices.
+ *
+ * @category models
+ * @since 0.3.0
+ */
+export interface GenAIOptions {
+  /**
+   * `gen_ai.agent.name`: a low-cardinality name of the agent, such as `support`. A GenAI backend groups runs by it.
+   * Omitted: not recorded.
+   */
+  readonly agentName?: string | undefined;
+  /**
+   * Record prompts, system instructions, tool definitions, model output, tool arguments and tool results on the GenAI
+   * spans. Off by default, as the conventions require.
+   */
+  readonly captureContent?: boolean | undefined;
+}
+
+/**
+ * The GenAI options the Harness reads, from the context the Harness is built in. Empty by default: no agent name,
+ * no content.
+ *
+ * @category services
+ * @since 0.3.0
+ */
+export const GenAI: Context.Reference<GenAIOptions> = Context.Reference<GenAIOptions>(
+  "@effect-durable-harness/core/Telemetry/GenAI",
+  { defaultValue: () => ({}) },
+);
+
+/**
+ * Provides {@link GenAI}: provide it to the Harness's layer.
+ *
+ * ```ts
+ * Harness.layer(options).pipe(Layer.provide(Telemetry.layerGenAI({ agentName: "support", captureContent: true })))
+ * ```
+ *
+ * @category layers
+ * @since 0.3.0
+ */
+export const layerGenAI = (options: GenAIOptions): Layer.Layer<never> =>
+  Layer.succeed(GenAI, options);
 
 /**
  * The stored identity of a span, for a later invocation to continue or link its trace:

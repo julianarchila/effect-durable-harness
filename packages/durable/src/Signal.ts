@@ -46,7 +46,7 @@ export interface SignalKey<T> {
 
 /**
  * A key's state: the value delivered under it, or expired because its sleep's
- * deadline came first.
+ * `until` came first.
  *
  * @category models
  * @since 0.0.0

@@ -3,13 +3,14 @@
  * Alchemy's own, typed by its methods; the host is a piece of its two-phase constructor.
  *
  * - **Isolate phase** (once per isolate): `Host.agent` captures the handlers, models and services provided to the
- *   object's Layer; `Staff` is yielded here because a method uses it.
+ *   object's Layer; `Staff` and `Receipts` are yielded here because a method uses them.
  * - **Instance phase** (every construction): `agent.start` builds the agent over the object's SQLite, recovers,
  *   restores the socket and arms the alarm; `host.methods` answers the host's handlers under the ticket's methods,
  *   written inline against the hand-written `SupportMethods`.
  * - The session socket authorizes customers with a token from KV (`CustomerAuth`), in `accept`.
  */
 import * as Host from "@effect-durable-harness/cloudflare/Host";
+import * as Telemetry from "@effect-durable-harness/core/Telemetry";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -26,7 +27,9 @@ import { CustomerAuth, CustomerAuthLive } from "./services/CustomerAuth.ts";
 import { OrdersLive } from "./services/Orders.ts";
 import { PaymentsLive } from "./services/Payments.ts";
 import { PoliciesLive } from "./services/Policies.ts";
+import { Receipts, ReceiptsLive } from "./services/Receipts.ts";
 import { Staff, StaffLive, StaffNotFound } from "./services/Staff.ts";
+import { SessionTelemetry } from "../telemetry.ts";
 
 const SupportAgent = SupportHarness.layer({
   defaults: { agent: Effect.map(Effect.service(SupportModel), (model) => supportAgent(model.ref)) },
@@ -56,7 +59,7 @@ export interface SupportMethods {
   readonly handOff: (
     email: string,
   ) => Effect.Effect<{ readonly assignee: string }, Host.AgentError | StaffNotFound>;
-  /** The ticket, its transcript, its live tasks and the shop's escalations for it. */
+  /** The ticket, its transcript, its live tasks, the shop's escalations for it and its refund receipts. */
   readonly status: () => Effect.Effect<TicketStatus, Host.AgentError>;
   /** Resets the object, as an eviction does; only with `SUPPORT_ALLOW_CRASH=true` (tests). */
   readonly crash: () => Effect.Effect<void>;
@@ -80,8 +83,10 @@ export const SupportSessionLive = SupportSession.make(
     const agent = yield* Host.agent(SupportAgent, {
       storage: { keepAliveMs: Option.getOrUndefined(keepAliveMs) },
       socket: Customers,
+      telemetry: yield* SessionTelemetry,
     });
     const staff = yield* Staff;
+    const receipts = yield* Receipts;
 
     // Instance phase: Alchemy's two-phase constructor returns it.
     // @effect-diagnostics-next-line returnEffectInGen:off
@@ -142,6 +147,7 @@ export const SupportSessionLive = SupportSession.make(
                 state: task.state.kind,
               })),
               escalations: [...(yield* staff.escalations(ticket?.ticketId ?? ""))],
+              receipts: [...(yield* receipts.list(ticket?.ticketId ?? ""))],
             };
           }),
 
@@ -150,11 +156,21 @@ export const SupportSessionLive = SupportSession.make(
     });
   }),
 ).pipe(
-  // Built once per isolate: the handlers request the services, which bind D1, KV and the gateway.
+  // Built once per isolate: the handlers request the services, which bind D1, KV, R2, the queue and the gateway.
   Layer.provide(SupportHandlers),
   Layer.provide(
-    Layer.mergeAll(OrdersLive, PaymentsLive, PoliciesLive, StaffLive, CustomerAuthLive, ModelsLive),
+    Layer.mergeAll(
+      OrdersLive,
+      PaymentsLive,
+      ReceiptsLive,
+      PoliciesLive,
+      StaffLive,
+      CustomerAuthLive,
+      ModelsLive,
+    ),
   ),
+  // The GenAI spans carry the agent's name and the conversation's content (`telemetry.ts` says where they go).
+  Layer.provide(Telemetry.layerGenAI({ agentName: "support", captureContent: true })),
 );
 
 const textOf = (

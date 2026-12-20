@@ -23,7 +23,7 @@ import type { AssistantMessage, Message, ToolCall, UserContent } from "./Message
 import type { ResolvedModel } from "./Models.ts";
 import type { EntryRecord } from "./Records.ts";
 import type { DocSnapshot, DocSnapshotAsOf } from "./Session.ts";
-import type { InvalidSignal, Signal, SignalKey, SignalState } from "./Signal.ts";
+import type { InvalidSignal, Signal, SignalState } from "./Signal.ts";
 import type * as Task from "./Task.ts";
 import type { TaskError } from "./TaskError.ts";
 
@@ -203,15 +203,13 @@ export type ToolHookCall = ToolCall & {
 };
 
 /**
- * What a `beforeTool` hook sleeps for: a deadline on the Harness clock, signal keys, or both.
+ * What a `beforeTool` hook sleeps for (`Task.SleepFor`). `until` gives up on the keys, which expire; `wakeAt`
+ * only wakes the gates, and the keys keep listening.
  *
  * @category models
  * @since 0.0.0
  */
-export interface GateSleep {
-  readonly until?: number | undefined;
-  readonly signals?: ReadonlyArray<SignalKey<unknown>> | undefined;
-}
+export type GateSleep = Task.SleepFor;
 
 /**
  * Hooks of the built-in tool task, for model-issued and nested calls.

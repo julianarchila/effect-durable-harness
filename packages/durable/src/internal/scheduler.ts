@@ -35,7 +35,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import type * as Fiber from "effect/Fiber";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
@@ -115,6 +115,7 @@ import {
 import * as Keys from "./keys.ts";
 import * as Ownership from "./ownership.ts";
 import * as Signal from "./signal.ts";
+import * as genai from "./genai.ts";
 import * as telemetry from "./telemetry.ts";
 import * as Waiters from "./waiters.ts";
 import {
@@ -445,6 +446,39 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
     const phasing = new Map<TaskId, Invocation>();
     /** Tasks loaded at open whose first phase in this process has not started yet. */
     const resumed = new Set<TaskId>();
+    /**
+     * The open `invoke_agent` span of each conversation's agent run. A run passes from one `core.generation` task to
+     * the next (after tool calls, a follow-up), so the span belongs to the conversation: opened at the first
+     * generation phase this process runs, ended once no generation task of the conversation is live, or at close.
+     */
+    const runs = new Map<ConversationId, Tracer.Span>();
+    /** Ends a run's span: a failure when its last task ended `faulted`, `failed` or `orphaned`. */
+    const endRun = (conversation: ConversationId, record: TaskRecord | undefined) => {
+      const span = runs.get(conversation);
+      if (span === undefined) return;
+      runs.delete(conversation);
+      const failed = failedPhase(record);
+      telemetry.guarded(() => {
+        if (failed !== undefined)
+          telemetry.annotate(span, { "durable.phase.error": failed.category }, telemetry.drop);
+        span.end(
+          clock.currentTimeNanosUnsafe(),
+          failed === undefined ? Exit.void : Exit.fail(failed),
+        );
+      }, reportTelemetry);
+    };
+    /** Whether a conversation still has a live generation task, which continues its run. */
+    const runContinues = (conversation: ConversationId) => {
+      for (const record of index.live.values()) {
+        if (
+          record.kind === RUN_TASK &&
+          record.conversationId === conversation &&
+          record.state.status !== "terminal"
+        )
+          return true;
+      }
+      return false;
+    };
     /** The scheduler's context, for the metrics it updates from synchronous code. */
     const reportTelemetry = (error: Error) => report(Cause.die(error), telemetry.TELEMETRY);
     /** Publication must not throw, so a throw is reported. */
@@ -543,6 +577,8 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
       advanceContexts(publication);
       const updated: Array<TaskRecord> = [];
       const failed: Array<TaskId> = [];
+      /** Generation tasks the commit ended; their run ends unless another generation task continues it. */
+      const endedRuns: Array<TaskRecord> = [];
       let changed = false;
       // The conversations whose idleness the commit's task changes can change; undefined when a chain is not
       // known.
@@ -575,6 +611,7 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
         if (record.state.status === "terminal") {
           if (previous !== undefined && !closing) countActive(-1, record.kind);
           resumed.delete(record.id);
+          if (record.kind === RUN_TASK) endedRuns.push(record);
         } else if (previous === undefined && !closing) {
           countActive(1, record.kind);
         }
@@ -615,6 +652,10 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
         }
         // Its owners and place never change: what is above it is checked once, when it becomes index.live.
         if (previous === undefined) updated.push(record);
+      }
+      // Once the index holds every record of the commit, so a continuation created with the ending task counts.
+      for (const record of endedRuns) {
+        if (!runContinues(record.conversationId)) endRun(record.conversationId, record);
       }
       for (const id of failed) {
         for (const waiter of index.waiters.get(id) ?? []) {
@@ -1129,6 +1170,8 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
       // The tasks this Harness held are counted out.
       if (!closing) for (const record of index.live.values()) countActive(-1, record.kind);
       resumed.clear();
+      // A run still open ends with the Harness, so its span is exported; a later process opens another.
+      for (const conversation of runs.keys()) endRun(conversation, undefined);
       closing = true;
       const error = closedError();
       taskWaiters.rejectAll(error);
@@ -1490,6 +1533,55 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
       });
 
     /**
+     * The `invoke_agent` span of the conversation's agent run: the open one, or one opened now under the task's stored
+     * carrier and with its links. The parent of each phase of the run's generation tasks. Synchronous, so the check
+     * and the registration in `runs` are one step. Starting a span must not fail the run: a tracer that throws leaves
+     * the phase under the stored carrier.
+     */
+    const runSpan = (
+      task: RunningRecord,
+      links: ReadonlyArray<Tracer.SpanLink>,
+    ): Tracer.Span | undefined => {
+      const open = runs.get(task.conversationId);
+      // A task in the run's trace continues it; one in another trace (the next queued input's) starts a new run.
+      if (open !== undefined && (task.trace === undefined || task.trace.traceId === open.traceId))
+        return open;
+      if (open !== undefined) endRun(task.conversationId, undefined);
+      const fiber = Fiber.getCurrent();
+      if (fiber === undefined) return undefined;
+      const options = fiber.getRef(Telemetry.GenAI);
+      let span: Tracer.Span | undefined;
+      telemetry.guarded(() => {
+        span = fiber.getRef(Tracer.Tracer).span({
+          name: genai.spanName(genai.Operation.invokeAgent, options.agentName),
+          parent:
+            task.trace === undefined ? Option.none() : Option.some(Telemetry.spanOf(task.trace)),
+          annotations: Context.empty(),
+          links: [...links],
+          startTime: clock.currentTimeNanosUnsafe(),
+          kind: "internal",
+          root: task.trace === undefined,
+          // As the phases under it: the stored carrier's sampling decision, else sampled.
+          sampled: task.trace?.sampled ?? true,
+        });
+      }, reportTelemetry);
+      if (span === undefined) return undefined;
+      telemetry.annotate(
+        span,
+        {
+          "gen_ai.operation.name": genai.Operation.invokeAgent,
+          ...genai.identityAttributes(options.agentName, undefined),
+          "durable.task.id": task.id,
+          "durable.conversation.id": task.conversationId,
+        },
+        reportTelemetry,
+      );
+      telemetry.traceIds(span, reportTelemetry);
+      runs.set(task.conversationId, span);
+      return span;
+    };
+
+    /**
      * One phase invocation and its decision commit in a `durable.phase`
      * span, never a wait or a restart. Its parent is the task's stored carrier; the first invocation links
      * the task's links. The outcome is read from the task's latest record; a task that ended `faulted`, `failed`
@@ -1522,11 +1614,14 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
         if (attempt !== undefined) attributes["durable.phase.attempt"] = attempt;
         invocation.record = task;
         phasing.set(task.id, invocation);
+        const run = task.kind === RUN_TASK ? runSpan(task, links) : undefined;
         return Effect.useSpan(
           Telemetry.Spans.phase,
-          task.trace === undefined
-            ? { root: true, links }
-            : { parent: Telemetry.spanOf(task.trace), links },
+          run !== undefined
+            ? { parent: run }
+            : task.trace === undefined
+              ? { root: true, links }
+              : { parent: Telemetry.spanOf(task.trace), links },
           (span) => {
             invocation.span = span;
             telemetry.annotate(span, attributes, reportTelemetry);
@@ -1828,14 +1923,16 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
           }
         }
       }
-      // The earliest sleep not yet due; only `index.sleeping` holds sleeping tasks. A sleep without `until`
-      // waits only for signals, which a delivery's commit wakes.
+      // The earliest sleep not yet due; only `index.sleeping` holds sleeping tasks. A sleep without `until` or
+      // `wakeAt` waits only for signals, which a delivery's commit wakes.
       let deadline: number | undefined;
       for (const id of index.sleeping) {
         const record = index.live.get(id);
         if (record === undefined || !Decisions.asleep(index, record, at)) continue;
-        const until = record.state.until;
-        if (until !== undefined && (deadline === undefined || until < deadline)) deadline = until;
+        const wakeTime = SignalMemos.sleepWakeTime(record.state);
+        if (wakeTime !== undefined && (deadline === undefined || wakeTime < deadline)) {
+          deadline = wakeTime;
+        }
       }
       // Every invocation is active work, also one that waits in memory for a task: losing it is a crash.
       return { due: isDue, deadline, active: invocations.size > 0 };
@@ -1895,7 +1992,7 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
 
     /**
      * The sleep loop's pass: sleeps until `sleepAt`, or until it changes, and then makes due sleeps runnable. It
-     * rechecks the clock through `wakeDue`, so a wake before a sleep's `until` runs nothing; the next wake
+     * rechecks the clock through `wakeDue`, so a wake before a sleep's `until` or `wakeAt` runs nothing; the next wake
      * arms it again.
      */
     // A `Clock` sleep on a fiber of the Harness's scope instead of a `setTimer` timer; it keeps the process alive,
@@ -2609,8 +2706,10 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
       const on = Decisions.waitingOn(index, record);
       if (on.length > 0) return { kind: "waiting", on };
       if (Decisions.asleep(index, record, now())) {
-        const until = record.state.until;
-        return until === undefined ? { kind: "sleeping" } : { kind: "sleeping", until };
+        const sleeping: SleepingInspection = { kind: "sleeping" };
+        if (record.state.until !== undefined) sleeping.until = record.state.until;
+        if (record.state.wakeAt !== undefined) sleeping.wakeAt = record.state.wakeAt;
+        return sleeping;
       }
       const fit = Decisions.fitOf(definitions, record);
       if ("reason" in fit) return { kind: "blocked", reason: fit.reason, message: fit.message };
@@ -2848,6 +2947,13 @@ export const make = (options: SchedulerOptions): Effect.Effect<Scheduler> =>
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+/** A `sleeping` inspection under construction: `until` and `wakeAt` are set only when present. */
+interface SleepingInspection {
+  readonly kind: "sleeping";
+  until?: number;
+  wakeAt?: number;
+}
+
 const NO_KEYS: ReadonlyArray<string> = [];
 
 const endedError = (invocation: Invocation) =>
@@ -2905,6 +3011,9 @@ const interruptionReport = (
   if (reason === undefined) return undefined;
   return new TaskInterrupted({ ...about, reason, message: error.message });
 };
+
+/** The task of an agent run, traced as `invoke_agent`. */
+const RUN_TASK = "core.generation";
 
 /**
  * A phase whose task ended `faulted`, `failed` or `orphaned`: the span's failure, with a fixed category and the

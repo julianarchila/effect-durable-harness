@@ -411,7 +411,7 @@ describeEachBackend("signals", (backend) => {
           assert.strictEqual(outcome.status, "faulted");
           assert.include(
             outcome.status === "faulted" ? outcome.error.message : "",
-            `Task ${empty} cannot sleep without until or signals`,
+            `Task ${empty} cannot sleep without until, wakeAt or signals`,
           );
           yield* h.close;
         }),
@@ -979,5 +979,365 @@ describeEachBackend("signals", (backend) => {
           yield* h.close;
         }),
       ),
+  );
+});
+
+const PollInput = Schema.Struct({
+  wakeAt: Schema.optionalKey(Schema.Number),
+  until: Schema.optionalKey(Schema.Number),
+});
+const PollState = Schema.Union([
+  Schema.Struct({ phase: Schema.Literal("listen") }),
+  Schema.Struct({ phase: Schema.Literal("check"), wakes: Schema.Array(WakeReason) }),
+]);
+const PollResult = Schema.Struct({
+  wakes: Schema.Array(WakeReason),
+  state: Schema.NullOr(SignalStateOf(AnswerValue)),
+});
+
+/**
+ * Sleeps on `Answer` key `a` with the input's `wakeAt` and `until`. A `time` wake is a check that keeps listening:
+ * it sleeps on the same key again, with `until` only. Any other wake completes with every wake and the key's state.
+ */
+const Poll = Task.make({
+  name: "test.poll",
+  version: 1,
+  input: PollInput,
+  checkpoint: PollState,
+  result: PollResult,
+  initial: () => ({ phase: "listen" }),
+  phases: {
+    listen: (task, runtime) =>
+      runtime.sleep({
+        checkpoint: { phase: "check", wakes: [] },
+        signals: [Answer.key("a")],
+        until: task.input.until,
+        wakeAt: task.input.wakeAt,
+      }),
+    check: (task, runtime) =>
+      Effect.gen(function* () {
+        const wake = task.state.wake;
+        const wakes =
+          wake === undefined ? task.state.checkpoint.wakes : [...task.state.checkpoint.wakes, wake];
+        if (wake?.reason === "time") {
+          return yield* runtime.sleep({
+            checkpoint: { phase: "check", wakes },
+            signals: [Answer.key("a")],
+            until: task.input.until,
+          });
+        }
+        const state = Option.getOrNull(yield* runtime.readSignal(Answer, "a"));
+        yield* runtime.complete({ wakes, state });
+      }),
+  },
+  abort: (_task, runtime) => runtime.commit(Effect.succeed(abortedWith("test"))),
+});
+
+/** The wakes a sleeping `Poll` recorded so far; none before its first wake. */
+const pollWakes = (h: TestHarness, id: TaskId) =>
+  Effect.map(stateOf(h, id), (state) => {
+    if (state?.status !== "sleeping") return undefined;
+    const checkpoint = Option.getOrUndefined(
+      Schema.decodeUnknownOption(PollState)(state.checkpoint),
+    );
+    return checkpoint !== undefined && "wakes" in checkpoint ? checkpoint.wakes : undefined;
+  });
+
+const time = { reason: "time" } as const;
+
+describeEachBackend("wakeAt", (backend) => {
+  it.effect(
+    "wakes with time and expires no key, so a later delivery is delivered and wakes the next sleep on it",
+    () =>
+      run(backend)(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(1_000);
+          const h = yield* openWithHost(yield* controlledStorage, [Poll]);
+          const graph = yield* h.harness.watchTaskGraph;
+          yield* Effect.forkChild(Stream.runDrain(graph.frames), { startImmediately: true });
+          const id = yield* createIn(h, Poll, { wakeAt: 2_000 });
+          yield* h.harness.resume;
+          yield* statusIs(h, id, "sleeping");
+          yield* inactive(h);
+          assert.deepStrictEqual(yield* wakeNow(h), { active: false, at: 2_000 });
+          const inspection = yield* h.harness.inspect;
+          assert.deepStrictEqual(inspection.tasks.find((task) => task.record.id === id)?.state, {
+            kind: "sleeping",
+            wakeAt: 2_000,
+          });
+          yield* flush;
+          assert.deepStrictEqual(graph.value.tasks[String(id)]?.state, {
+            status: "sleeping",
+            phase: "check",
+            wakeAt: 2_000,
+            signals: [Answer.key("a")],
+          });
+          yield* TestClock.setTime(2_000);
+          yield* h.harness.resume;
+          // Asleep again on the same key, which the wake left as it was.
+          yield* eventually(Effect.map(pollWakes(h, id), (wakes) => wakes?.length === 1));
+          const record = Option.getOrUndefined(yield* h.harness.getTask(id));
+          // No memo marks the key expired.
+          assert.deepStrictEqual(
+            record !== undefined && "memos" in record ? record.memos : undefined,
+            {},
+          );
+          assert.deepStrictEqual(yield* wakeNow(h), { active: false });
+          assert.strictEqual(
+            yield* h.harness.signal(id, Answer, "a", { text: "late" }),
+            "delivered",
+          );
+          const receipt = yield* h.harness.awaitTask(id);
+          assert.deepStrictEqual(receipt.state.outcome, {
+            status: "completed",
+            result: {
+              wakes: [time, { reason: "signal", signal: "test.answer", key: "a" }],
+              state: { value: { text: "late" } },
+            },
+          });
+          yield* h.close;
+        }),
+      ),
+  );
+
+  it.effect("wakes on a signal that arrives before wakeAt", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_000);
+        const h = yield* openWithHost(yield* controlledStorage, [Poll]);
+        const id = yield* createIn(h, Poll, { wakeAt: 2_000 });
+        yield* h.harness.resume;
+        yield* statusIs(h, id, "sleeping");
+        assert.strictEqual(
+          yield* h.harness.signal(id, Answer, "a", { text: "early" }),
+          "delivered",
+        );
+        const receipt = yield* h.harness.awaitTask(id);
+        assert.deepStrictEqual(receipt.state.outcome, {
+          status: "completed",
+          result: {
+            wakes: [{ reason: "signal", signal: "test.answer", key: "a" }],
+            state: { value: { text: "early" } },
+          },
+        });
+        yield* h.close;
+      }),
+    ),
+  );
+
+  it.effect(
+    "wakes at an earlier wakeAt with its keys intact, and still expires them at until",
+    () =>
+      run(backend)(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(1_000);
+          const h = yield* openWithHost(yield* controlledStorage, [Poll]);
+          const id = yield* createIn(h, Poll, { wakeAt: 2_000, until: 3_000 });
+          yield* h.harness.resume;
+          yield* statusIs(h, id, "sleeping");
+          yield* inactive(h);
+          // The host wakes for the earlier of the two.
+          assert.deepStrictEqual(yield* wakeNow(h), { active: false, at: 2_000 });
+          yield* TestClock.setTime(2_000);
+          yield* h.harness.resume;
+          yield* eventually(Effect.map(pollWakes(h, id), (wakes) => wakes?.length === 1));
+          assert.deepStrictEqual(yield* pollWakes(h, id), [time]);
+          assert.deepStrictEqual(yield* wakeNow(h), { active: false, at: 3_000 });
+          yield* TestClock.setTime(3_000);
+          yield* h.harness.resume;
+          const receipt = yield* h.harness.awaitTask(id);
+          assert.deepStrictEqual(receipt.state.outcome, {
+            status: "completed",
+            result: { wakes: [time, { reason: "expired" }], state: { expired: true } },
+          });
+          assert.strictEqual(yield* h.harness.signal(id, Answer, "a", { text: "late" }), "closed");
+          yield* h.close;
+        }),
+      ),
+  );
+
+  it.effect("takes until's path when until and wakeAt are both due", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_000);
+        const h = yield* openWithHost(yield* controlledStorage, [Poll]);
+        const id = yield* createIn(h, Poll, { wakeAt: 2_500, until: 2_000 });
+        yield* h.harness.resume;
+        yield* statusIs(h, id, "sleeping");
+        yield* inactive(h);
+        assert.deepStrictEqual(yield* wakeNow(h), { active: false, at: 2_000 });
+        yield* TestClock.setTime(3_000);
+        yield* h.harness.resume;
+        const receipt = yield* h.harness.awaitTask(id);
+        assert.deepStrictEqual(receipt.state.outcome, {
+          status: "completed",
+          result: { wakes: [{ reason: "expired" }], state: { expired: true } },
+        });
+        yield* h.close;
+      }),
+    ),
+  );
+
+  it.effect("accepts wakeAt alone, and wakes with time", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_000);
+        const Nap = Task.make({
+          name: "test.nap-wake-at",
+          version: 1,
+          input: Schema.Null,
+          checkpoint: Schema.Union([
+            Schema.Struct({ phase: Schema.Literal("sleep") }),
+            Schema.Struct({ phase: Schema.Literal("woke") }),
+          ]),
+          result: Schema.NullOr(WakeReason),
+          initial: () => ({ phase: "sleep" }),
+          phases: {
+            sleep: (_task, runtime) =>
+              runtime.sleep({ checkpoint: { phase: "woke" }, wakeAt: 2_000 }),
+            woke: (task, runtime) => runtime.complete(task.state.wake ?? null),
+          },
+          abort: (_task, runtime) => runtime.commit(Effect.succeed(abortedWith("test"))),
+        });
+        const h = yield* openWithHost(yield* controlledStorage, [Nap]);
+        const id = yield* createIn(h, Nap, null);
+        yield* h.harness.resume;
+        yield* statusIs(h, id, "sleeping");
+        yield* inactive(h);
+        assert.deepStrictEqual(yield* wakeNow(h), { active: false, at: 2_000 });
+        yield* TestClock.setTime(2_000);
+        yield* h.harness.resume;
+        const receipt = yield* h.harness.awaitTask(id);
+        assert.deepStrictEqual(receipt.state.outcome, { status: "completed", result: time });
+        yield* h.close;
+      }),
+    ),
+  );
+
+  it.effect(
+    "polls on wakeAt round after round on the same key, which still takes a delivery past a wakeAt",
+    () =>
+      run(backend)(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(1_000);
+          const INTERVAL = 1_000;
+          const Wakes = Schema.Array(WakeReason);
+          /** Sleeps on key `a`, checking back every `INTERVAL`; completes with its wakes once the key wakes it. */
+          const Periodic = Task.make({
+            name: "test.periodic",
+            version: 1,
+            input: Schema.Null,
+            checkpoint: Schema.Struct({ phase: Schema.Literal("check"), wakes: Wakes }),
+            result: Wakes,
+            initial: () => ({ phase: "check", wakes: [] }),
+            phases: {
+              check: (task, runtime) =>
+                Effect.gen(function* () {
+                  const wake = task.state.wake;
+                  const wakes =
+                    wake === undefined
+                      ? task.state.checkpoint.wakes
+                      : [...task.state.checkpoint.wakes, wake];
+                  if (wake !== undefined && wake.reason !== "time") {
+                    return yield* runtime.complete(wakes);
+                  }
+                  yield* runtime.sleep({
+                    checkpoint: { phase: "check", wakes },
+                    signals: [Answer.key("a")],
+                    wakeAt: (yield* runtime.now) + INTERVAL,
+                  });
+                }),
+            },
+            abort: (_task, runtime) => runtime.commit(Effect.succeed(abortedWith("test"))),
+          });
+          const h = yield* openWithHost(yield* controlledStorage, [Periodic]);
+          const id = yield* createIn(h, Periodic, null);
+          const wakesSoFar = Effect.map(stateOf(h, id), (state) =>
+            state?.status === "sleeping"
+              ? Option.getOrUndefined(
+                  Schema.decodeUnknownOption(Schema.Struct({ wakes: Wakes }))(state.checkpoint),
+                )?.wakes.length
+              : undefined,
+          );
+          yield* h.harness.resume;
+          yield* eventually(Effect.map(wakesSoFar, (count) => count === 0));
+          for (const [round, at] of [
+            [1, 2_000],
+            [2, 3_000],
+          ] as const) {
+            yield* inactive(h);
+            assert.deepStrictEqual(yield* wakeNow(h), { active: false, at });
+            yield* TestClock.setTime(at);
+            yield* h.harness.resume;
+            yield* eventually(Effect.map(wakesSoFar, (count) => count === round));
+          }
+          // Past the third `wakeAt`, before any pass reserves the sleep: the key still takes the value.
+          yield* TestClock.setTime(4_500);
+          assert.strictEqual(
+            yield* h.harness.signal(id, Answer, "a", { text: "done" }),
+            "delivered",
+          );
+          yield* h.harness.resume;
+          const receipt = yield* h.harness.awaitTask(id);
+          assert.deepStrictEqual(receipt.state.outcome, {
+            status: "completed",
+            result: [time, time, { reason: "signal", signal: "test.answer", key: "a" }],
+          });
+          yield* h.close;
+        }),
+      ),
+  );
+
+  it.effect("refuses a wakeAt that is not a time", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        const h = yield* openHarness(yield* controlledStorage, [Poll]);
+        const id = yield* createIn(h, Poll, { wakeAt: -1 });
+        const receipt = yield* h.harness.awaitTask(id);
+        const outcome = receipt.state.outcome;
+        assert.strictEqual(outcome.status, "faulted");
+        assert.include(
+          outcome.status === "faulted" ? outcome.error.message : "",
+          `Task ${id} cannot wake at -1: not a time in milliseconds`,
+        );
+        yield* h.close;
+      }),
+    ),
+  );
+
+  it.effect("keeps a sleep with wakeAt across reopen, and wakes it at wakeAt", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_000);
+        const storage = yield* controlledStorage;
+        let h = yield* openWithHost(storage, [Poll]);
+        const id = yield* createIn(h, Poll, { wakeAt: 2_000 });
+        yield* h.harness.resume;
+        yield* statusIs(h, id, "sleeping");
+        yield* h.close;
+        // Reopened before `wakeAt`: the host's wakeup comes from the stored record.
+        yield* TestClock.setTime(1_500);
+        h = yield* openWithHost(storage, [Poll]);
+        yield* inactive(h);
+        assert.deepStrictEqual(yield* wakeNow(h), { active: false, at: 2_000 });
+        yield* TestClock.setTime(2_000);
+        assert.deepStrictEqual(yield* wakeNow(h), { active: true });
+        yield* h.harness.resume;
+        yield* eventually(Effect.map(pollWakes(h, id), (wakes) => wakes?.length === 1));
+        assert.strictEqual(
+          yield* h.harness.signal(id, Answer, "a", { text: "after" }),
+          "delivered",
+        );
+        const receipt = yield* h.harness.awaitTask(id);
+        assert.deepStrictEqual(receipt.state.outcome, {
+          status: "completed",
+          result: {
+            wakes: [time, { reason: "signal", signal: "test.answer", key: "a" }],
+            state: { value: { text: "after" } },
+          },
+        });
+        yield* h.close;
+      }),
+    ),
   );
 });

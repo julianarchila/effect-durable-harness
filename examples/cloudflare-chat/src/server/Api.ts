@@ -54,8 +54,8 @@ export default class Api extends Cloudflare.Worker<Api>()(
       }),
     };
   }).pipe(
-    // Effect spans in Workers Observability: the Worker's and the `Session` objects', the agent's phases
-    // included. Cloudflare samples and keeps them; `headSamplingRate` lowers the share of invocations traced.
+    // The Worker's Effect spans in Workers Observability, which samples and keeps them (`headSamplingRate`
+    // lowers the share of invocations traced). The `Session` objects trace into the Agents dashboard instead.
     Effect.provide(Layer.mergeAll(SessionLive, Cloudflare.Telemetry())),
   ),
 ) {}

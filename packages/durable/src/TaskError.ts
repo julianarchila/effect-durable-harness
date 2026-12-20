@@ -73,8 +73,8 @@ export class NotTerminal extends Schema.TaggedError<NotTerminal>()("NotTerminal"
 }) {}
 
 /**
- * Reason of a `TaskError`: a `sleeping` state names an `until` that is not a
- * time, or comes from an abort handler.
+ * Reason of a `TaskError`: a `sleeping` state names an `until` or a `wakeAt`
+ * that is not a time, or comes from an abort handler.
  *
  * @category errors
  * @since 0.0.0

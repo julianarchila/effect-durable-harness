@@ -361,11 +361,12 @@ const nodeOf = (
 };
 
 /** A task record's graph state. */
-/** A `sleeping` graph state under construction: `until` and `signals` are set only when present. */
+/** A `sleeping` graph state under construction: `until`, `wakeAt` and `signals` are set only when present. */
 interface SleepingNode {
   readonly status: "sleeping";
   readonly phase: string;
   until?: number;
+  wakeAt?: number;
   signals?: ReadonlyArray<SignalKeyRecord>;
 }
 
@@ -387,6 +388,7 @@ const stateOf = (record: TaskRecord): TaskGraphState => {
       const signals = state.signals?.map((key) => ({ ...key }));
       const sleeping: SleepingNode = { status: "sleeping", phase };
       if (state.until !== undefined) sleeping.until = state.until;
+      if (state.wakeAt !== undefined) sleeping.wakeAt = state.wakeAt;
       if (signals !== undefined) sleeping.signals = signals;
       return sleeping;
     }
@@ -418,7 +420,9 @@ const sameState = (a: TaskGraphState, b: TaskGraphState): boolean => {
     return a.policy === b.policy && sameIds(a.on, b.on);
   }
   if (a.status === "sleeping" && b.status === "sleeping") {
-    return a.until === b.until && sameKeys(a.signals ?? [], b.signals ?? []);
+    return (
+      a.until === b.until && a.wakeAt === b.wakeAt && sameKeys(a.signals ?? [], b.signals ?? [])
+    );
   }
   return true;
 };

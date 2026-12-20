@@ -19,9 +19,11 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Option from "effect/Option";
+import type * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 import type { Agent, AgentChange } from "./Agent.ts";
+import type { InvalidNestedCall, NestedToolExecutionResult } from "./AgentTool.ts";
 import type { CompactionResult } from "./Compaction.ts";
 import type {
   AgentStorage,
@@ -93,6 +95,55 @@ export type HarnessError = SessionClosed | SessionFailed | StorageFailure | Stor
 export type AbortTaskResult = { readonly _tag: "Marked" } | { readonly _tag: "AlreadyTerminal" };
 
 /**
+ * Options of `Harness.executeTool`.
+ *
+ * @category models
+ * @since 0.4.0
+ */
+export interface NestedCallOptions {
+  /**
+   * Names the nested call within its parent, as `ExecuteToolOptions.key` does; required, as an outside caller has
+   * no position among the parent's calls. Its call ID is `<parent callId>/<key>`.
+   */
+  readonly key: string;
+  /** `false`: commit no running output, details or diagnostics to the nested call's slot, only its status. */
+  readonly progress?: boolean | undefined;
+}
+
+/**
+ * A nested call `Harness.executeTool` made or found: its task, and its result once it ended. `result` waits for
+ * the call, and interrupting it stops only the wait. It returns what the call stored, as the parent's own
+ * `executeTool` would, or for a call the scheduler faulted or orphaned the error result built from its outcome.
+ * When the parent ended after the call, the stored result retired with the parent: `result` is then an error
+ * result with the diagnostic code `caller_ended`. It fails only when the Session closes or fails, or a read
+ * fails (`HarnessError`).
+ *
+ * @category models
+ * @since 0.4.0
+ */
+export interface AdmittedCall {
+  readonly taskId: TaskId;
+  readonly result: Effect.Effect<NestedToolExecutionResult, HarnessError>;
+}
+
+/**
+ * What `Harness.executeTool` decided against the parent's record as its commit read it: the nested call, made or
+ * found under its key (`Admitted`); a parent that will never accept one (`Closed`: ended, abort-marked, settling,
+ * not a tool call, or stored by another version of the tool task); a parent that admits no tool of that name
+ * (`Refused`, with the tools it admits, none when it declared nothing); or no such task (`NotFound`). `Closed` is
+ * final. `Refused` is final once the parent declared its tools, as consent never changes; with none declared it is
+ * not, as the parent may still `admit`.
+ *
+ * @category models
+ * @since 0.4.0
+ */
+export type NestedCallAdmission =
+  | { readonly _tag: "Admitted"; readonly call: AdmittedCall }
+  | { readonly _tag: "Closed" }
+  | { readonly _tag: "Refused"; readonly admitted: ReadonlyArray<string> }
+  | { readonly _tag: "NotFound" };
+
+/**
  * Why a live task cannot be reserved under the Harness's extensions. Derived,
  * never persisted.
  *
@@ -103,7 +154,7 @@ export type BlockedReason = "missing_task" | "task_too_old" | "migration_failed"
 
 /**
  * One live task with its derived state: `pending` for a task the next reservation can take,
- * `sleeping` until its `until`.
+ * `sleeping` until its `until` or `wakeAt`.
  *
  * @category models
  * @since 0.0.0
@@ -114,8 +165,11 @@ export interface TaskInspection {
     | { readonly kind: "running" }
     | { readonly kind: "pending"; readonly migrates: boolean }
     | { readonly kind: "waiting"; readonly on: ReadonlyArray<TaskId> }
-    /** Asleep until the Harness clock reaches `until`; absent for a sleep that waits only for signals. */
-    | { readonly kind: "sleeping"; readonly until?: number }
+    /**
+     * Asleep until the Harness clock reaches `until` (which expires the sleep's keys) or `wakeAt` (which only
+     * wakes it); both absent for a sleep that waits only for signals.
+     */
+    | { readonly kind: "sleeping"; readonly until?: number; readonly wakeAt?: number }
     /** Outcome held until its ordinary owned work drains. */
     | { readonly kind: "completing" }
     | {
@@ -400,6 +454,21 @@ export class Harness extends Context.Service<
       key: string,
       value: T,
     ) => Effect.Effect<SignalResult, CommitError | ReadOnlySession>;
+    /**
+     * Runs tool `name` as a nested call of the tool call whose task is `parent`, for external work that call
+     * started, in one commit that checks the parent's consent (`ToolContext.admit`) against its record. Accepted
+     * while the parent is live and has not started settling, parked or running; the parent is not woken. The
+     * nested call is the one the parent would make with `executeTool` under `options.key`: the same key, tool
+     * and arguments return it again while the parent is live, and the parent's own `executeTool` finds it;
+     * anything else under the key fails with `InvalidNestedCall`. A call admitted just before the parent settles
+     * is aborted with it. Enables scheduling; a host arms its recovery wakeup before it, as before `signal`.
+     */
+    readonly executeTool: (
+      parent: TaskId,
+      name: string,
+      args: Schema.JsonObject,
+      options: NestedCallOptions,
+    ) => Effect.Effect<NestedCallAdmission, InvalidNestedCall | CommitError | ReadOnlySession>;
     /** The committed task record. Never enables scheduling. */
     readonly getTask: <R>(
       id: TaskId<R>,

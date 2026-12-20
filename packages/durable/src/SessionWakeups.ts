@@ -27,7 +27,7 @@ export interface Wake {
   /**
    * Wall-clock milliseconds of the next due work: now when a task can run now (a pending task that is not
    * blocked, a due sleep, a waiting task whose `on` is settled, an abort-marked task whose owned work
-   * drained) or a reconcile is due, otherwise the earliest `until` of a sleeping task; none when nothing is
+   * drained) or a reconcile is due, otherwise the earliest `until` or `wakeAt` of a sleeping task; none when nothing is
    * due. Blocked tasks, `completing` tasks and waits on live tasks count for neither.
    */
   readonly nextWakeAt: Option.Option<number>;

@@ -27,11 +27,15 @@ export type TaskGraphState =
       readonly on: ReadonlyArray<TaskId>;
       readonly policy: JoinPolicy;
     }
-  /** Asleep until the Harness clock reaches `until`, or a value under one of `signals`. */
+  /**
+   * Asleep until the Harness clock reaches `until` (which expires the listed keys) or `wakeAt` (which only wakes
+   * the task), or a value under one of `signals`.
+   */
   | {
       readonly status: "sleeping";
       readonly phase: string;
       readonly until?: number;
+      readonly wakeAt?: number;
       readonly signals?: ReadonlyArray<SignalKeyRecord>;
     }
   /** Outcome held until its ordinary owned work drains. */

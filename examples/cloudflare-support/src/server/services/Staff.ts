@@ -1,5 +1,7 @@
 /**
- * The shop's staff and its escalation queue, in its D1 database. `page` is what the `NotifyStaff` task runs;
+ * The shop's staff and its escalation queue, in its D1 database, and the pages, through the `Pages` queue to the
+ * `Pager` Worker. A queue message has no headers, so the page carries the caller's `traceparent` in its body; the
+ * pager's spans join the trace of the escalation. `page` is what the `NotifyStaff` task runs;
  * `byEmail` is what `SupportSession.handOff` checks, a service the object's methods use and the agent does not.
  */
 import * as Host from "@effect-durable-harness/cloudflare/Host";
@@ -9,7 +11,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { ShopDb } from "../../infra.ts";
+import * as HttpTraceContext from "effect/http/HttpTraceContext";
+import { Pages, ShopDb } from "../../infra.ts";
+import type { Page } from "../../protocol.ts";
 
 /** No staff member with that email. Crosses RPC: `SupportSession` lists it in its `errors`. */
 export class StaffNotFound extends Schema.TaggedError<StaffNotFound>()("StaffNotFound", {
@@ -27,6 +31,8 @@ export interface StaffMember {
 export interface Escalation {
   readonly reason: string;
   readonly paged: string;
+  /** Whether the pager delivered the page. */
+  readonly delivered: boolean;
 }
 
 /** What `page` takes. */
@@ -51,6 +57,23 @@ export const StaffLive = Layer.effect(
   Staff,
   Effect.gen(function* () {
     const db = yield* Cloudflare.D1.QueryDatabase(ShopDb);
+    const pages = yield* Cloudflare.Queues.WriteQueue(Pages);
+    /** Sends one page to the pager, under a span of its own that the message names as its parent. */
+    const send = (page: Omit<Page, "traceparent">) =>
+      Effect.gen(function* () {
+        const span = yield* Effect.currentSpan;
+        const traceparent = HttpTraceContext.toHeaders(span)["traceparent"] ?? "";
+        yield* pages.send({ ...page, traceparent } satisfies Page);
+      }).pipe(
+        Effect.orDie,
+        Effect.withSpan("Pages.send", {
+          kind: "producer",
+          attributes: {
+            "messaging.system": "cloudflare_queues",
+            "messaging.destination.name": "Pages",
+          },
+        }),
+      );
     return Staff.of({
       page: ({ ticketId, reason, key }) =>
         Effect.gen(function* () {
@@ -68,7 +91,10 @@ export const StaffLive = Layer.effect(
             .prepare("SELECT paged FROM escalations WHERE key = ?")
             .bind(key)
             .first<{ paged: string }>();
-          return row?.paged ?? onCall.email;
+          const paged = row?.paged ?? onCall.email;
+          // At least once: a page retried under the same key pages again, which a pager tolerates.
+          yield* send({ ticketId, reason, paged, key });
+          return paged;
         }).pipe(Host.withRuntimeContext, Effect.withSpan("Staff.page")),
       byEmail: (email) =>
         Host.withRuntimeContext(
@@ -85,11 +111,23 @@ export const StaffLive = Layer.effect(
         Host.withRuntimeContext(
           db
             .prepare(
-              "SELECT reason, paged FROM escalations WHERE ticket_id = ? ORDER BY created_at",
+              "SELECT reason, paged, delivered_at FROM escalations WHERE ticket_id = ? ORDER BY created_at",
             )
             .bind(ticketId)
-            .all<Escalation>(),
-        ).pipe(Effect.map((result) => result.results)),
+            .all<{ reason: string; paged: string; delivered_at: number | null }>(),
+        ).pipe(
+          Effect.map((result) =>
+            result.results.map(({ reason, paged, delivered_at }) => ({
+              reason,
+              paged,
+              delivered: delivered_at !== null,
+            })),
+          ),
+        ),
     });
   }),
-).pipe(Layer.provide(Cloudflare.D1.QueryDatabaseBinding));
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(Cloudflare.D1.QueryDatabaseBinding, Cloudflare.Queues.WriteQueueBinding),
+  ),
+);

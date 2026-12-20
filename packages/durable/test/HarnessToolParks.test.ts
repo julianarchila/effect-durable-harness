@@ -306,6 +306,50 @@ describeEachBackend("parking on a signal", (backend) => {
     ),
   );
 
+  it.effect(
+    "wakes at wakeAt with reason time, keeps its key, and parks on it again until a delivery",
+    () =>
+      run(backend)(
+        Effect.gen(function* () {
+          const setup = chatSetup();
+          const runs: Array<Run> = [];
+          const poll = tool("poll", (_args, api) =>
+            Effect.gen(function* () {
+              runs.push({ wake: api.wake, checkpoint: api.checkpoint });
+              const state = Option.getOrUndefined(yield* api.readSignal(Done, "done"));
+              if (state !== undefined && "value" in state) return AgentTool.text(state.value.text);
+              // The first park also checks back at `wakeAt`; later ones only listen.
+              const wakeAt =
+                api.wake === undefined ? (yield* Clock.currentTimeMillis) + 500 : undefined;
+              return AgentTool.sleep({ signals: [Done.key("done")], wakeAt });
+            }),
+          );
+          setup.faux.setResponses([call("poll"), DONE]);
+          const { harness, root } = yield* open(yield* controlledStorage, setup, [
+            toolExtension(poll),
+          ]);
+          const submission = yield* root.submit({ type: "input", content: "go" });
+          const id = yield* parkedTask(harness, root);
+          const state = Option.getOrUndefined(yield* harness.harness.getTask(id))?.state;
+          assert.isNumber(state?.status === "sleeping" ? state.wakeAt : undefined);
+          // `waitFor` advances the clock past `wakeAt`; the call parks again on the same key.
+          yield* waitFor(Effect.sync(() => runs.length === 2));
+          yield* parkedTask(harness, root);
+          assert.strictEqual(
+            yield* harness.harness.signal(id, Done, "done", { text: "polled" }),
+            "delivered",
+          );
+          assert.strictEqual((yield* settle(submission)).status, "done");
+          assert.deepStrictEqual(
+            runs.map((ran) => ran.wake),
+            [undefined, { reason: "time" }, { reason: "signal", signal: "test.done", key: "done" }],
+          );
+          assert.strictEqual(text(results(yield* allEntries(root))[0]), "polled");
+          yield* harness.close;
+        }),
+      ),
+  );
+
   it.effect("stays parked across reopen, running no tool code, and wakes on a later delivery", () =>
     run(backend)(
       Effect.gen(function* () {

@@ -63,6 +63,20 @@ export const TicketStatus = Schema.Struct({
   ),
   transcript: Schema.Array(Schema.String),
   tasks: Schema.Array(Schema.Struct({ kind: Schema.String, state: Schema.String })),
-  escalations: Schema.Array(Schema.Struct({ reason: Schema.String, paged: Schema.String })),
+  escalations: Schema.Array(
+    Schema.Struct({ reason: Schema.String, paged: Schema.String, delivered: Schema.Boolean }),
+  ),
+  /** The refund receipts stored for the ticket, by R2 key. */
+  receipts: Schema.Array(Schema.String),
 });
 export type TicketStatus = typeof TicketStatus.Type;
+
+/** A page for the on-call person, sent through the `Pages` queue; `traceparent` is the sender's span (W3C). */
+export const Page = Schema.Struct({
+  ticketId: Schema.String,
+  reason: Schema.String,
+  paged: Schema.String,
+  key: Schema.String,
+  traceparent: Schema.String,
+});
+export type Page = typeof Page.Type;

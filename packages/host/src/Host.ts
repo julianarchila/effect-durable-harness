@@ -43,7 +43,6 @@ import {
   SubmissionError,
 } from "@effect-durable-harness/core/Submission";
 import { TaskError } from "@effect-durable-harness/core/TaskError";
-import * as Alchemy from "alchemy";
 import { RuntimeContext } from "alchemy";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -55,7 +54,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import * as Tracer from "effect/Tracer";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -66,6 +64,7 @@ import * as AlarmStore from "./internal/alarmStore.ts";
 import * as AlarmGuard from "./internal/alarmGuard.ts";
 import { ConversationNotFound, RequestConflict } from "./internal/errors.ts";
 import * as SocketModule from "./internal/socket.ts";
+import * as ObjectTelemetry from "./internal/telemetry.ts";
 import * as EventTracer from "./internal/tracer.ts";
 import * as View from "./internal/view.ts";
 
@@ -528,6 +527,18 @@ export interface AgentOptions<C, RS> {
   readonly storage?: StorageOptions | undefined;
   /** The session socket; without it, `fetch` serves the read-only view of one conversation (`?conversation=<id>`). */
   readonly socket?: SessionSocket<C, RS> | undefined;
+  /**
+   * The object's telemetry: a Layer built once per instance, whose `Tracer` traces every span of the object (its
+   * handlers', its runs', its tools') and whose loggers log what the object's fibers log. The host flushes its
+   * `OtlpExporter.Flusher`, if it has one, after each event, with the engine's `waitUntil`. An OTLP exporter is one:
+   * `OtlpTracer.layer({ url, headers })` sends every span to an OTLP/HTTP endpoint, and
+   * `@effect-durable-harness/cloudflare`'s `AgentTraces` sends the GenAI spans to Cloudflare's Agents dashboard.
+   *
+   * Without it, the object traces into the telemetry Alchemy builds for each event (`Cloudflare.Telemetry()`). That
+   * telemetry ends with its event, so an OTLP exporter configured there (`Alchemy.Telemetry.layerOtlp`) loses the
+   * spans that outlive the event: a run, its phases, its model requests.
+   */
+  readonly telemetry?: Layer.Layer<never> | undefined;
 }
 
 /**
@@ -649,120 +660,112 @@ export const bindAgent =
           // An engine that stops the instance without discarding its memory (Rivet's sleep) closes its scope there:
           // the Session ends with the activation, and the next one recovers from storage.
           yield* engine.onStop(Scope.close(scope, Exit.void));
-          // The instance's fibers trace into the event in progress (`internal/tracer.ts`).
-          const events = EventTracer.make();
-          const base = Context.add(
-            Context.merge(Context.merge(captured, platform), engineContext),
-            Tracer.Tracer,
-            events.tracer,
-          );
-          // The telemetry Alchemy builds for every event (`Cloudflare.Telemetry()`, OTLP destinations), built here for
-          // the event that constructs the instance, so the work it resumes is traced there. A build that fails
-          // leaves none. Its scope is closed once construction ends, as Alchemy closes an event's (`DurableObjectBridge`
-          // `execute`): an OTLP exporter flushes then, and its export loop does not outlive construction. A child of
-          // the instance's scope, so a construction that fails closes it too.
-          const runtime = Context.get(platform, RuntimeContext);
-          const constructingScope = yield* Scope.fork(scope);
-          const constructing = yield* Alchemy.Telemetry.buildEventTelemetry(
-            Context.merge(captured, platform),
-            constructingScope,
-            runtime.telemetry,
-          );
-          events.construct(Context.get(constructing, Tracer.Tracer));
-          const instance = yield* Layer.buildWithScope(
-            layer.pipe(
-              Layer.provideMerge(agentLayer),
-              Layer.provideMerge(storage(options.storage)),
-            ),
+          // What the object's fibers and handlers trace into (`internal/telemetry.ts`).
+          const telemetry = yield* ObjectTelemetry.make({
+            layer: options.telemetry,
+            context: Context.merge(captured, platform),
             scope,
-          ).pipe(Effect.provide(base), Effect.orDie, Effect.onError(fail));
-          const built = Context.merge(base, instance);
-          const harness = Context.get(built, Harness);
-          const session = Context.get(built, Session);
-          const config = options.socket;
-          const socket =
-            config === undefined
-              ? undefined
-              : yield* SocketModule.make({
-                  config: {
-                    ...config,
-                    // The call's context goes over the captured one: Alchemy gives each call its own `Scope`, its
-                    // object state and its telemetry.
-                    accept: (request) =>
-                      Effect.contextWith((call: Context.Context<never>) =>
-                        Effect.provideContext(
-                          config.accept(request),
-                          // SAFETY: `captured` is the init context, which holds `RS`: `agent` lists it in its
-                          // requirements.
-                          Context.merge(captured, call) as Context.Context<RS>,
-                        ),
-                      ),
-                  },
-                  harness,
-                  session,
-                  engine,
-                }).pipe(Scope.provide(scope), Effect.provide(built), Effect.onError(fail));
-          if (socket !== undefined) yield* socket.restore.pipe(Effect.onError(fail));
-          // SAFETY: without a socket there are no connections, so no connection state is ever decoded.
-          const noConnections = SocketModule.none as SocketHandle<C>;
-          const hostHandlers = Context.get(instance, Host).handlers;
-          const handlers: Handlers =
-            socket === undefined
-              ? hostHandlers
-              : {
-                  ...hostHandlers,
-                  fetch: socket.accept,
-                  webSocketMessage: socket.message,
-                  webSocketClose: (closed, code, reason, wasClean) =>
-                    Effect.andThen(
-                      socket.drop(closed),
-                      hostHandlers.webSocketClose(closed, code, reason, wasClean),
-                    ),
-                  webSocketError: (failed, error) =>
-                    Effect.andThen(socket.drop(failed), hostHandlers.webSocketError(failed, error)),
-                };
-          // The engine's native sockets, read as the host's.
-          const native: Handlers<Socket> = {
-            alarm: handlers.alarm,
-            fetch: handlers.fetch,
-            webSocketMessage: (raw, message) =>
-              handlers.webSocketMessage(adapter.socket(raw), message),
-            webSocketClose: (raw, code, reason, wasClean) =>
-              handlers.webSocketClose(adapter.socket(raw), code, reason, wasClean),
-            webSocketError: (raw, error) => handlers.webSocketError(adapter.socket(raw), error),
-          };
-          // The application's code runs after `start`, in Alchemy's constructor, whose scope closes with the
-          // construction's exit: a construction that fails there closes the instance's scope too, so its agent stops
-          // instead of running beside the next instance.
-          yield* Effect.addFinalizer((exit) =>
-            Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void,
+            waitUntil: engine.waitUntil,
+          });
+          const base = Context.merge(
+            Context.merge(Context.merge(captured, platform), engineContext),
+            telemetry.context,
           );
-          yield* engine.waitUntil(Scope.close(constructingScope, Exit.void));
-          const started: Instance<C, ROut, Socket> = {
-            harness,
-            session,
-            socket:
-              config === undefined || socket === undefined
-                ? noConnections
-                : SocketModule.typed(config.connection)(socket.handle),
-            abort: engine.abort,
-            // The agent Layer's outputs only: no `Scope`, tracer or event context that would replace a call's.
-            context: instance,
-            methods: (methods) =>
-              // SAFETY: the record is the host's handlers, then `methods`, then the host's `alarm`, which is
-              // `Served<M, Socket>`; TypeScript cannot reduce the spread over a type parameter.
-              EventTracer.tracedMembers(
-                { ...native, ...methods, alarm: native.alarm },
-                events,
-              ) as never,
-          };
-          return started;
-        }).pipe(Effect.withSpan("durable.host.instance")) as HostedAgent<
-          ROut,
-          C,
-          State | RuntimeContext,
-          Socket
-        >["start"],
+          return yield* telemetry.construct(
+            Effect.gen(function* () {
+              const instance = yield* Layer.buildWithScope(
+                layer.pipe(
+                  Layer.provideMerge(agentLayer),
+                  Layer.provideMerge(storage(options.storage)),
+                ),
+                scope,
+              ).pipe(Effect.provide(base), Effect.orDie, Effect.onError(fail));
+              const built = Context.merge(base, instance);
+              const harness = Context.get(built, Harness);
+              const session = Context.get(built, Session);
+              const config = options.socket;
+              const socket =
+                config === undefined
+                  ? undefined
+                  : yield* SocketModule.make({
+                      config: {
+                        ...config,
+                        // The call's context goes over the captured one: Alchemy gives each call its own `Scope`, its
+                        // object state and its telemetry.
+                        accept: (request) =>
+                          Effect.contextWith((call: Context.Context<never>) =>
+                            Effect.provideContext(
+                              config.accept(request),
+                              // SAFETY: `captured` is the init context, which holds `RS`: `agent` lists it in its
+                              // requirements.
+                              Context.merge(captured, call) as Context.Context<RS>,
+                            ),
+                          ),
+                      },
+                      harness,
+                      session,
+                      engine,
+                    }).pipe(Scope.provide(scope), Effect.provide(built), Effect.onError(fail));
+              if (socket !== undefined) yield* socket.restore.pipe(Effect.onError(fail));
+              // SAFETY: without a socket there are no connections, so no connection state is ever decoded.
+              const noConnections = SocketModule.none as SocketHandle<C>;
+              const hostHandlers = Context.get(instance, Host).handlers;
+              const handlers: Handlers =
+                socket === undefined
+                  ? hostHandlers
+                  : {
+                      ...hostHandlers,
+                      fetch: socket.accept,
+                      webSocketMessage: socket.message,
+                      webSocketClose: (closed, code, reason, wasClean) =>
+                        Effect.andThen(
+                          socket.drop(closed),
+                          hostHandlers.webSocketClose(closed, code, reason, wasClean),
+                        ),
+                      webSocketError: (failed, error) =>
+                        Effect.andThen(
+                          socket.drop(failed),
+                          hostHandlers.webSocketError(failed, error),
+                        ),
+                    };
+              // The engine's native sockets, read as the host's.
+              const native: Handlers<Socket> = {
+                alarm: handlers.alarm,
+                fetch: handlers.fetch,
+                webSocketMessage: (raw, message) =>
+                  handlers.webSocketMessage(adapter.socket(raw), message),
+                webSocketClose: (raw, code, reason, wasClean) =>
+                  handlers.webSocketClose(adapter.socket(raw), code, reason, wasClean),
+                webSocketError: (raw, error) => handlers.webSocketError(adapter.socket(raw), error),
+              };
+              // The application's code runs after `start`, in Alchemy's constructor, whose scope closes with the
+              // construction's exit: a construction that fails there closes the instance's scope too, so its agent stops
+              // instead of running beside the next instance.
+              yield* Effect.addFinalizer((exit) =>
+                Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void,
+              );
+              const started: Instance<C, ROut, Socket> = {
+                harness,
+                session,
+                socket:
+                  config === undefined || socket === undefined
+                    ? noConnections
+                    : SocketModule.typed(config.connection)(socket.handle),
+                abort: engine.abort,
+                // The agent Layer's outputs only: no `Scope`, tracer or event context that would replace a call's.
+                context: instance,
+                methods: (methods) =>
+                  // SAFETY: the record is the host's handlers, then `methods`, then the host's `alarm`, which is
+                  // `Served<M, Socket>`; TypeScript cannot reduce the spread over a type parameter.
+                  EventTracer.tracedMembers(
+                    { ...native, ...methods, alarm: native.alarm },
+                    telemetry,
+                  ) as never,
+              };
+              return started;
+            }).pipe(Effect.withSpan("durable.host.instance")),
+          );
+        }) as HostedAgent<ROut, C, State | RuntimeContext, Socket>["start"],
       }),
     ) as never;
 

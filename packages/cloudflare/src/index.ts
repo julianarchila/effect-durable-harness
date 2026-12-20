@@ -8,4 +8,5 @@
  * @since 0.0.0
  */
 export { compatibility } from "./Compatibility.ts";
+export * as AgentTraces from "./AgentTraces.ts";
 export * as Host from "./Host.ts";

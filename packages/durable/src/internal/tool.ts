@@ -1,6 +1,7 @@
 // The built-in `core.tool` task, which runs one tool call, model-issued or nested (a call a running tool made
-// through `ToolContext.executeTool`). Its pure decisions (replay, abort result, outcome, result building) live in
-// `toolPlan.ts`; the output throttle in `progress.ts`. `NestedCallDoc` is public, in `AgentTool.ts`.
+// through `ToolContext.executeTool`, or one an outside caller made under it through `Harness.executeTool`). Its
+// pure decisions (replay, abort result, outcome, result building) live in `toolPlan.ts`; the output throttle in
+// `progress.ts`. `NestedCallDoc` is public, in `AgentTool.ts`.
 //
 // Structured output is checked here and shaped for nested calls in `toolPlan.ts`.
 import * as Delta from "@effect-durable-harness/delta/Delta";
@@ -8,6 +9,7 @@ import type * as Tracker from "@effect-durable-harness/delta/Tracker";
 import * as Json from "@effect-durable-harness/delta/Json";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -39,8 +41,10 @@ import { LiveDoc, type NestedToolSlot } from "../Live.ts";
 import { ToolCall } from "../Message.ts";
 import type { TaskRecord, WakeReason } from "../Records.ts";
 import { ProviderDoc } from "../ProviderSession.ts";
-import { Events, GenAI } from "../Telemetry.ts";
-import type { CommitError, CommitOptions } from "../Session.ts";
+import { carrierOf, Events, GenAI } from "../Telemetry.ts";
+import type { AdmittedCall, HarnessError, NestedCallAdmission } from "../Harness.ts";
+import type { CommitError, CommitOptions, DocSnapshot } from "../Session.ts";
+import type { ReadOnlySession } from "../SessionError.ts";
 import * as Task from "../Task.ts";
 import { InvocationEnded, TaskError } from "../TaskError.ts";
 import { Tx, type TxDocError, type TxReadError } from "../Tx.ts";
@@ -73,6 +77,7 @@ import { BASE_PARKS, isComposite, type ParkCarrier } from "./parks.ts";
 import * as Progress from "./progress.ts";
 import { toolJsonSchema } from "./prompt.ts";
 import { doneAfterYield } from "./signal.ts";
+import type { Transaction } from "./transaction.ts";
 import * as genai from "./genai.ts";
 import * as telemetry from "./telemetry.ts";
 import {
@@ -114,8 +119,8 @@ const ModelToolTaskInput = Schema.Struct({
 });
 
 /**
- * A nested call a running tool made through `executeTool`, whose call the input carries because no entry holds
- * it.
+ * A nested call a running tool made through `executeTool`, or an outside caller made under it, whose call the
+ * input carries because no entry holds it.
  */
 const NestedToolTaskInput = Schema.Struct({
   kind: Schema.Literal("nested"),
@@ -195,8 +200,30 @@ export type ToolTaskResult = typeof ToolTaskResult.Type;
  */
 const MADE_NESTED_CALLS = "core.tool.madeNestedCalls";
 
+/** Memo of the tools outside callers may run as nested calls of the call (`admit`): sorted, without duplicates. */
+const ADMITS = "core.tool.admits";
+
+const isNames = Schema.is(Schema.Array(Schema.String));
+
+/**
+ * The calls of one open Harness whose settlement sealed their outside admissions (`sealAdmissions`). In memory:
+ * a mark belongs to the invocation that set it, and ends with it, so a rerun or another process starts unsealed.
+ * Each Harness makes its own, provides it to the tool task's handlers and passes it to `executeNestedCall`.
+ */
+export class AdmissionSeals extends Context.Service<
+  AdmissionSeals,
+  {
+    readonly seal: (id: TaskId) => void;
+    readonly open: (id: TaskId) => void;
+    readonly sealed: (id: TaskId) => boolean;
+  }
+>()("@effect-durable-harness/core/internal/tool/AdmissionSeals") {}
+
 /** The tool task's name; `settle` reads it before `ToolTask` exists as a value it may refer to. */
 const TOOL_TASK = "core.tool";
+
+/** The tool task's version; an outside admission reads a parent's input only at this version. */
+const TOOL_TASK_VERSION = 4;
 
 /** The input of a version 1 task, which had only model-issued calls. */
 const ToolTaskInputV1 = Schema.Struct({ assistant: EntryIdValue, callId: Schema.String });
@@ -215,7 +242,7 @@ export const ToolTask = Task.make({
   name: TOOL_TASK,
   // Version 3 added `unoffered`; version 4 added `parked` and the optional fields of `execute`. An older Harness
   // leaves a newer task blocked (`task_too_old`) instead of misreading it.
-  version: 4,
+  version: TOOL_TASK_VERSION,
   input: ToolTaskInput,
   checkpoint: ToolTaskCheckpoint,
   result: ToolTaskResult,
@@ -1527,6 +1554,28 @@ const toolContext = (input: ToolContextInput): ToolContext["Service"] & ParkCarr
       snapshotAsOf: runtime.snapshotAsOf,
       watchDoc: runtime.watchDoc,
       executeTool: nestedCalls(input),
+      // The set is stored sorted and deduplicated, so a rerun declaring it in another order finds it. Checked
+      // and tracked in one step, as a nested call is: settling seals admissions only for a call that admits, so
+      // it must see every `admit` underway.
+      admit: ({ tools }) =>
+        Effect.suspend(() => {
+          if (reported.ended) return Effect.fail(settledError(input.call));
+          if (input.cleanup) return refusedInCancel(input.call);
+          const declared = [...new Set(tools)].toSorted();
+          return input.admissions.track(
+            Effect.flatMap(memo(ADMITS, declared), (admitted) =>
+              isNames(admitted) &&
+              admitted.length === declared.length &&
+              admitted.every((name, index) => name === declared[index])
+                ? Effect.void
+                : Effect.fail(
+                    new InvalidNestedCall({
+                      message: `Tool call ${input.call.id} already admits other tools: ${JSON.stringify(admitted)}`,
+                    }),
+                  ),
+            ),
+          );
+        }),
     }),
   };
 };
@@ -1674,7 +1723,13 @@ const awaitNested = (runtime: Runtime, wait: NestedWait) =>
     return { ...result, structuredOutput: value };
   });
 
-/** What `startNestedCall` takes. */
+/** The calling task of a nested call: the call's owner and the conversation of its slot. */
+interface NestedParent {
+  readonly taskId: TaskId;
+  readonly conversationId: ConversationId;
+}
+
+/** What `stageNestedCall` takes. */
 interface NestedCallInput {
   readonly parentCallId: string;
   readonly name: string;
@@ -1682,14 +1737,110 @@ interface NestedCallInput {
   readonly key: string;
   readonly progress: boolean | undefined;
   readonly abandonOnRestart: boolean;
+  /** The trace the call continues and its links; omitted, the span that makes it. */
+  readonly trace?: Pick<Task.TaskOptions, "trace" | "links"> | undefined;
+}
+
+/** A nested call the commit made or found under its key, and whether it found one with a stored result. */
+interface StagedNestedCall {
+  readonly id: TaskId<ToolTaskResult>;
+  readonly created: boolean;
+  readonly replayed: boolean;
 }
 
 /**
- * Creates nested call `key` of the call `parentCallId` in one
- * commit: its tool task, owned by the calling task, its slot, and its `NestedCallDoc`. A key already made returns
- * that call's task when it names the same tool and arguments.
+ * Creates nested call `key` of the call `parentCallId` in the current commit: its tool task, owned by the
+ * calling task, its slot, and its `NestedCallDoc`. A key already made returns that call's task when it names the
+ * same tool and arguments. Both ways of making a nested call stage it here: the caller's own `executeTool` and an
+ * outside caller's admission.
  */
 // The return type is declared: `ToolTask`'s own type depends on its handlers, which reach this function.
+const stageNestedCall = (
+  parent: NestedParent,
+  nested: NestedCallInput,
+): Effect.Effect<StagedNestedCall, TxDocError | TxReadError | InvalidNestedCall, Tx> =>
+  Effect.gen(function* () {
+    const tx = yield* Tx;
+    const key = nested.key;
+    const callId = `${nested.parentCallId}/${key}`;
+    // SAFETY: a strict-JSON copy of a JSON object is a JSON object.
+    const args = Json.copy(nested.args, { omitUndefinedProperties: true }) as Schema.JsonObject;
+    const call: ToolCall = { type: "toolCall", id: callId, name: nested.name, arguments: args };
+    // Opened, or created empty for a key not made yet.
+    const state = yield* tx.doc(NestedCallDoc, parent.taskId, key, null);
+    const existing = state.taskId;
+    if (existing !== undefined) {
+      // A key a keyed task uses names no nested call.
+      const record =
+        state.kind === "task" ? undefined : Option.getOrUndefined(yield* tx.task(existing));
+      const made = record === undefined ? undefined : record.input;
+      const same =
+        isNestedInput(made) &&
+        made.call.name === nested.name &&
+        jsonEqual(made.call.arguments, call.arguments);
+      if (!same) {
+        return yield* new InvalidNestedCall({
+          message: `Nested call ${callId} was already made with another tool or other arguments`,
+        });
+      }
+      // SAFETY: the nested call's task is a tool task, created below by an earlier admission.
+      const found: StagedNestedCall = {
+        id: existing as TaskId<ToolTaskResult>,
+        created: false,
+        replayed: state.result !== undefined,
+      };
+      return found;
+    }
+    const taskInput: ToolTaskInput =
+      nested.progress === false
+        ? {
+            kind: "nested",
+            parent: parent.taskId,
+            parentCallId: nested.parentCallId,
+            key,
+            call,
+            progress: false,
+          }
+        : {
+            kind: "nested",
+            parent: parent.taskId,
+            parentCallId: nested.parentCallId,
+            key,
+            call,
+          };
+    // For a caller that resumes, `abandonOnRestart` is left unset rather than `false`, so the stored record
+    // has none.
+    const created = yield* tx.createTask(
+      ToolTask,
+      taskInput,
+      nested.abandonOnRestart
+        ? {
+            ...nested.trace,
+            ownership: { kind: "task", taskId: parent.taskId },
+            abandonOnRestart: true,
+          }
+        : { ...nested.trace, ownership: { kind: "task", taskId: parent.taskId } },
+    );
+    state.kind = "nested";
+    state.taskId = created;
+    const live = yield* tx.doc(LiveDoc, parent.conversationId);
+    const slot: NestedToolSlot = {
+      callId,
+      parentCallId: nested.parentCallId,
+      parentTaskId: parent.taskId,
+      name: nested.name,
+      taskId: created,
+      arguments: args,
+      status: "pending",
+    };
+    if (live.nestedTools === undefined) live.nestedTools = [];
+    // SAFETY: a fresh strict-JSON slot; the draft takes it as its own value.
+    live.nestedTools.push(slot as Tracker.Draft<NestedToolSlot>);
+    const made: StagedNestedCall = { id: created, created: true, replayed: false };
+    return made;
+  });
+
+/** Makes or finds nested call `key` of the running call in one commit of its invocation. */
 const startNestedCall = (
   runtime: Runtime,
   nested: NestedCallInput,
@@ -1698,86 +1849,190 @@ const startNestedCall = (
   TaskError | CommitError | TxDocError | TxReadError | InvalidNestedCall
 > =>
   Effect.gen(function* () {
-    const key = nested.key;
-    const callId = `${nested.parentCallId}/${key}`;
-    // SAFETY: a strict-JSON copy of a JSON object is a JSON object.
-    const args = Json.copy(nested.args, { omitUndefinedProperties: true }) as Schema.JsonObject;
-    const call: ToolCall = { type: "toolCall", id: callId, name: nested.name, arguments: args };
-    let id: TaskId<ToolTaskResult> | undefined;
-    let replayed = false;
+    let staged: StagedNestedCall | undefined;
     yield* runtime.commit(() =>
+      Effect.map(
+        stageNestedCall({ taskId: runtime.taskId, conversationId: runtime.conversationId }, nested),
+        (made) => {
+          staged = made;
+        },
+      ),
+    );
+    if (staged === undefined)
+      return yield* Effect.die(new Error("Nested call admission ran no change"));
+    if (staged.replayed) yield* replayEvent(runtime, nested.name);
+    return staged.id;
+  });
+
+/** What an outside caller asks `executeNestedCall` for. */
+export interface NestedCallRequest {
+  readonly parent: TaskId;
+  readonly name: string;
+  readonly args: Schema.JsonObject;
+  readonly key: string;
+  readonly progress: boolean | undefined;
+}
+
+/** What `executeNestedCall` takes from the Harness: its commit, and its wait and read of committed state. */
+export interface NestedCallHost {
+  readonly commit: <A, E>(
+    change: (tx: Transaction) => Effect.Effect<A, E, Tx>,
+  ) => Effect.Effect<A, E | CommitError>;
+  readonly awaitTask: (
+    id: TaskId<ToolTaskResult>,
+  ) => Effect.Effect<Task.SettledTask<ToolTaskResult>, TaskError | HarnessError | ReadOnlySession>;
+  readonly snapshot: DocSnapshot;
+  /** Whether the call's settlement sealed its admissions; read in the admission's commit callback. */
+  readonly sealed: (id: TaskId) => boolean;
+}
+
+const isLiveCheckpoint = Schema.is(Schema.Union([ExecuteCheckpoint, ParkedCheckpoint]));
+const isToolInput = Schema.is(ToolTaskInput);
+
+/**
+ * `Harness.executeTool`: an outside caller's nested call under the call whose task is `request.parent`, decided
+ * and staged in one commit against the parent's record as that commit reads it.
+ *
+ * The parent must be a live tool call of the current version, not abort-marked, not sealed by its settlement
+ * (`sealAdmissions`), that admitted the tool (`ADMITS`). The call is staged as the parent's own `executeTool`
+ * stages it, with `abandonOnRestart` from the replay policy its intent stores, which is the policy its own calls
+ * use. It continues the parent's trace, linked to the caller's span. A commit that creates the call also sets
+ * `MADE_NESTED_CALLS` on the parent's record, so settling removes its slot; the parent's status and checkpoint do
+ * not change, so a parked parent stays parked.
+ */
+export const executeNestedCall = (
+  host: NestedCallHost,
+  request: NestedCallRequest,
+): Effect.Effect<NestedCallAdmission, InvalidNestedCall | CommitError> =>
+  Effect.gen(function* () {
+    const invalid = checkKey(request.key);
+    if (invalid !== undefined) return yield* new InvalidNestedCall({ message: invalid });
+    const span = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
+    return yield* host.commit((tx) =>
       Effect.gen(function* () {
-        const tx = yield* Tx;
-        // Opened, or created empty for a key not made yet.
-        const state = yield* tx.doc(NestedCallDoc, runtime.taskId, key, null);
-        const existing = state.taskId;
-        if (existing !== undefined) {
-          // A key a keyed task uses names no nested call.
-          const record =
-            state.kind === "task" ? undefined : Option.getOrUndefined(yield* tx.task(existing));
-          const made = record === undefined ? undefined : record.input;
-          const same =
-            isNestedInput(made) &&
-            made.call.name === nested.name &&
-            jsonEqual(made.call.arguments, call.arguments);
-          if (!same) {
-            return yield* new InvalidNestedCall({
-              message: `Nested call ${callId} was already made with another tool or other arguments`,
-            });
-          }
-          // SAFETY: the nested call's task is a tool task, created below by an earlier admission.
-          id = existing as TaskId<ToolTaskResult>;
-          replayed = state.result !== undefined;
-          return;
+        // The parent's record is the commit's first table read; the key's call, if made, is read after it.
+        const parent = Option.getOrUndefined(yield* tx.service.task(request.parent));
+        if (parent === undefined) return { _tag: "NotFound" } as const;
+        const status = parent.state.status;
+        if (
+          parent.kind !== TOOL_TASK ||
+          parent.version !== TOOL_TASK_VERSION ||
+          !isToolInput(parent.input) ||
+          status === "completing" ||
+          status === "terminal" ||
+          parent.abortRequested
+        ) {
+          return { _tag: "Closed" } as const;
         }
-        const taskInput: ToolTaskInput =
-          nested.progress === false
-            ? {
-                kind: "nested",
-                parent: runtime.taskId,
-                parentCallId: nested.parentCallId,
-                key,
-                call,
-                progress: false,
-              }
-            : {
-                kind: "nested",
-                parent: runtime.taskId,
-                parentCallId: nested.parentCallId,
-                key,
-                call,
-              };
-        // For a caller that resumes, `abandonOnRestart` is left unset rather than `false`, so the stored record
-        // has none.
-        const created = yield* tx.createTask(
-          ToolTask,
-          taskInput,
-          nested.abandonOnRestart
-            ? { ownership: { kind: "task", taskId: runtime.taskId }, abandonOnRestart: true }
-            : { ownership: { kind: "task", taskId: runtime.taskId } },
+        const memos = "memos" in parent ? parent.memos : undefined;
+        const declared = memos?.[ADMITS];
+        const admitted = isNames(declared) ? declared : [];
+        if (!admitted.includes(request.name)) return { _tag: "Refused", admitted } as const;
+        // On the line, in the step that decides: a seal set before this commit is seen here, and one set after
+        // it comes before the settlement's scan, which finds the call this commit stages.
+        if (host.sealed(parent.id)) return { _tag: "Closed" } as const;
+        const input = parent.input;
+        const checkpoint = parent.state.checkpoint;
+        const staged = yield* stageNestedCall(
+          { taskId: parent.id, conversationId: parent.conversationId },
+          {
+            parentCallId: input.kind === "model" ? input.callId : input.call.id,
+            name: request.name,
+            args: request.args,
+            key: request.key,
+            progress: request.progress,
+            abandonOnRestart: !(isLiveCheckpoint(checkpoint) && checkpoint.replay === "safe"),
+            trace: {
+              trace: parent.trace ?? "root",
+              links: span === undefined ? undefined : [carrierOf(span)],
+            },
+          },
         );
-        state.kind = "nested";
-        state.taskId = created;
-        const live = yield* tx.doc(LiveDoc, runtime.conversationId);
-        const slot: NestedToolSlot = {
-          callId,
-          parentCallId: nested.parentCallId,
-          parentTaskId: runtime.taskId,
-          name: nested.name,
-          taskId: created,
-          arguments: args,
-          status: "pending",
+        if (staged.created && memos?.[MADE_NESTED_CALLS] !== true) {
+          yield* tx.setTask({ ...parent, memos: { ...memos, [MADE_NESTED_CALLS]: true } });
+        }
+        const call: AdmittedCall = {
+          taskId: staged.id,
+          result: admittedResult(host, parent.id, staged.id, request),
         };
-        if (live.nestedTools === undefined) live.nestedTools = [];
-        // SAFETY: a fresh strict-JSON slot; the draft takes it as its own value.
-        live.nestedTools.push(slot as Tracker.Draft<NestedToolSlot>);
-        id = created;
+        return { _tag: "Admitted", call } as const;
       }),
     );
-    if (id === undefined)
-      return yield* Effect.die(new Error("Nested call admission ran no change"));
-    if (replayed) yield* replayEvent(runtime, nested.name);
-    return id;
+  }).pipe(
+    // Every document it opens is built in, and every table read comes before the first table write.
+    Effect.catchTags({
+      DocumentAccessError: (error) => Effect.die(error),
+      ReadAfterWrite: (error) => Effect.die(error),
+      StorageRequestError: (error) => Effect.die(error),
+    }),
+  );
+
+/**
+ * The result of an admitted call, read as the parent's own `executeTool` reads it, with one more case: the
+ * parent ended after the call did, and its `NestedCallDoc` retired with it, so a result the call stored is gone
+ * (`caller_ended`). A call the scheduler faulted or orphaned stored none, and gets the usual fallback.
+ */
+const admittedResult = (
+  host: NestedCallHost,
+  parent: TaskId,
+  id: TaskId<ToolTaskResult>,
+  request: NestedCallRequest,
+): Effect.Effect<NestedToolExecutionResult, HarnessError> =>
+  Effect.gen(function* () {
+    const settled = yield* host.awaitTask(id);
+    const state = yield* host.snapshot(NestedCallDoc, parent, request.key);
+    const stored = Option.getOrUndefined(state)?.result;
+    if (stored !== undefined) return stored;
+    const outcome = settled.state.outcome;
+    if (outcome.status === "faulted" || outcome.status === "orphaned") {
+      return fallbackResult(id, request.name, outcome);
+    }
+    const ended: NestedToolExecutionResult = {
+      taskId: id,
+      isError: true,
+      diagnostics: [
+        toolDiagnostic(
+          "caller_ended",
+          `Tool ${request.name} ended ${outcome.status}, but the call that owned it ended too, and its result was retired with that call`,
+        ),
+      ],
+    };
+    return ended;
+  }).pipe(
+    // The call exists, so its wait finds it; an admission ran, so the Harness writes; `core.tool.nested-call` is
+    // built in.
+    Effect.catchTags({
+      TaskError: (error) => Effect.die(error),
+      ReadOnlySession: (error) => Effect.die(error),
+      DocumentAccessError: (error) => Effect.die(error),
+    }),
+  );
+
+/**
+ * Runs `settling`, the settlement of a call that may hold admissions, with its outside admissions sealed: the
+ * mark is set in a commit of its own before `settling` scans the call's nested calls, and removed when it ends,
+ * however it ends.
+ *
+ * Invariant: no live nested call is left below a call whose settling commit lands. Admissions are decided on the
+ * Session line, and an admission commit checks the mark in the same synchronous step that stages its call. One
+ * that ran before the sealing commit created its call before the scan, which aborts it; one after it sees the
+ * mark and answers `Closed`. The mark is in memory and scoped to this invocation: a crash or close that cuts the
+ * settlement off drops it, so the call's next run, here or in another process, admits again; a settlement that
+ * lands leaves the call `completing` or terminal, which closes admissions by itself.
+ */
+const sealAdmissions = <A, E, R>(
+  runtime: Runtime,
+  settling: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | TaskError | CommitError, R> =>
+  Effect.gen(function* () {
+    if (Option.isNone(yield* runtime.memo(ADMITS))) return yield* settling;
+    // Read as an option, so the task requires nothing of the Harness's layer; the Harness always provides it.
+    const seals = Option.getOrUndefined(yield* Effect.serviceOption(AdmissionSeals));
+    if (seals === undefined) return yield* Effect.die(new Error("AdmissionSeals is not provided"));
+    const id = runtime.taskId;
+    return yield* runtime
+      .commit(Effect.sync(() => seals.seal(id)))
+      .pipe(Effect.andThen(settling), Effect.ensuring(Effect.sync(() => seals.open(id))));
   });
 
 /**
@@ -1803,11 +2058,11 @@ const replayEvent = (runtime: Runtime, name: string) =>
     }
   });
 
-/** The failure of a nested call or task started from `cancel`. */
+/** The failure of a nested call, task or admission started from `cancel`. */
 const refusedInCancel = (call: ToolCall) =>
   Effect.fail(
     new InvalidNestedCall({
-      message: `Tool ${call.name} cannot start nested calls or tasks in cancel`,
+      message: `Tool ${call.name} cannot start or admit nested calls or tasks in cancel`,
     }),
   );
 
@@ -1984,83 +2239,87 @@ interface Settlement {
  * call appends its result entry and ends with the entry ID; a nested call writes its result to the caller's
  * `NestedCallDoc`, records its usage, and ends with a small receipt. Nested calls this call left running are
  * aborted first, so they report into their slots before the slots below the call leave `core.live`. `control`
- * applies only when the task completes.
+ * applies only when the task completes. Admissions from outside are sealed before the scan (`sealAdmissions`).
  */
 const settle = (settlement: Settlement) =>
-  Effect.gen(function* () {
-    const runtime = settlement.runtime;
-    const input = settlement.input;
-    const call = settlement.call;
-    const result = settlement.result;
-    // A crash in between leaves the call in `execute`: a safe rerun reattaches to the calls,
-    // an interruption ends here. Every live nested call the task owns, also those an earlier attempt made and
-    // this one never called again.
-    const nestedIds = (yield* runtime.ownedTasks)
-      .filter((record) => record.kind === TOOL_TASK && isNestedInput(record.input))
-      .map((record) => record.id);
-    // Read before the settling commit: no admission starts after `ended`, and those underway were awaited.
-    const madeNested =
-      Option.getOrUndefined(yield* runtime.memo<boolean>(MADE_NESTED_CALLS)) === true;
-    // Mark them all before waiting for any: one may run until a sibling is cancelled.
-    yield* Effect.forEach(nestedIds, (id) => runtime.abortOwned(id), {
-      concurrency: "unbounded",
-      discard: true,
-    });
-    yield* runtime.commit((current) =>
-      Effect.gen(function* () {
-        const tx = yield* Tx;
-        const conversationId = runtime.conversationId;
-        const timestamp = yield* runtime.now;
-        // The call's whole span, parks, reruns and downtime included; a record from before lifecycle times keeps
-        // the last run's execution time.
-        const durationMs =
-          current.startedAt === undefined ? settlement.durationMs : timestamp - current.startedAt;
-        const live = yield* tx.doc(LiveDoc, conversationId);
-        const slot = toolSlot(live, runtime.taskId);
-        let settled: ToolTaskResult;
-        if (input.kind === "nested") {
-          const nested = nestedResult(runtime.taskId, result, durationMs);
-          if (nested.usage !== undefined) {
-            yield* recordUsage(conversationId, "tools", call.name, nested.usage);
+  sealAdmissions(
+    settlement.runtime,
+    Effect.gen(function* () {
+      const runtime = settlement.runtime;
+      const input = settlement.input;
+      const call = settlement.call;
+      const result = settlement.result;
+      // A crash in between leaves the call in `execute`: a safe rerun reattaches to the calls,
+      // an interruption ends here. Every live nested call the task owns, also those an earlier attempt made and
+      // this one never called again.
+      const nestedIds = (yield* runtime.ownedTasks)
+        .filter((record) => record.kind === TOOL_TASK && isNestedInput(record.input))
+        .map((record) => record.id);
+      // Read before the settling commit: no admission starts after `ended` or the seal, and those underway were
+      // awaited or committed before the scan.
+      const madeNested =
+        Option.getOrUndefined(yield* runtime.memo<boolean>(MADE_NESTED_CALLS)) === true;
+      // Mark them all before waiting for any: one may run until a sibling is cancelled.
+      yield* Effect.forEach(nestedIds, (id) => runtime.abortOwned(id), {
+        concurrency: "unbounded",
+        discard: true,
+      });
+      yield* runtime.commit((current) =>
+        Effect.gen(function* () {
+          const tx = yield* Tx;
+          const conversationId = runtime.conversationId;
+          const timestamp = yield* runtime.now;
+          // The call's whole span, parks, reruns and downtime included; a record from before lifecycle times keeps
+          // the last run's execution time.
+          const durationMs =
+            current.startedAt === undefined ? settlement.durationMs : timestamp - current.startedAt;
+          const live = yield* tx.doc(LiveDoc, conversationId);
+          const slot = toolSlot(live, runtime.taskId);
+          let settled: ToolTaskResult;
+          if (input.kind === "nested") {
+            const nested = nestedResult(runtime.taskId, result, durationMs);
+            if (nested.usage !== undefined) {
+              yield* recordUsage(conversationId, "tools", call.name, nested.usage);
+            }
+            // The caller is never terminal before its owned nested calls, so its document is
+            // open; another task in it is a bug, not a race.
+            const state = yield* tx.doc(NestedCallDoc, input.parent, input.key, null);
+            if (state.taskId !== runtime.taskId) {
+              return yield* Effect.die(
+                new Error(`Nested call ${call.id} is not in its caller's index`),
+              );
+            }
+            // SAFETY: a fresh strict-JSON copy (`nestedResult`); the draft takes it as its own value.
+            state.result = nested as Tracker.Draft<NestedToolExecutionResult>;
+            if (slot !== undefined && isNestedSlot(slot)) {
+              finishSlot(slot);
+              slot.summary = summaryOf(nested, result.output ?? []);
+            }
+            settled = { kind: "nested" };
+          } else {
+            const entry = yield* appendToolResult(conversationId, call, result, {
+              timestamp,
+              durationMs,
+            });
+            if (slot !== undefined && !isNestedSlot(slot)) {
+              finishSlot(slot);
+              slot.entry = entry.id;
+            }
+            // Tools build control objects freely; keys set to undefined are dropped, so the
+            // task result is strict JSON. Only a completed call requests controls.
+            settled =
+              result.control === undefined || settlement.ending.status !== "completed"
+                ? { kind: "model", entryId: entry.id }
+                : { kind: "model", entryId: entry.id, control: copyControl(result.control) };
           }
-          // The caller is never terminal before its owned nested calls, so its document is
-          // open; another task in it is a bug, not a race.
-          const state = yield* tx.doc(NestedCallDoc, input.parent, input.key, null);
-          if (state.taskId !== runtime.taskId) {
-            return yield* Effect.die(
-              new Error(`Nested call ${call.id} is not in its caller's index`),
-            );
-          }
-          // SAFETY: a fresh strict-JSON copy (`nestedResult`); the draft takes it as its own value.
-          state.result = nested as Tracker.Draft<NestedToolExecutionResult>;
-          if (slot !== undefined && isNestedSlot(slot)) {
-            finishSlot(slot);
-            slot.summary = summaryOf(nested, result.output ?? []);
-          }
-          settled = { kind: "nested" };
-        } else {
-          const entry = yield* appendToolResult(conversationId, call, result, {
-            timestamp,
-            durationMs,
-          });
-          if (slot !== undefined && !isNestedSlot(slot)) {
-            finishSlot(slot);
-            slot.entry = entry.id;
-          }
-          // Tools build control objects freely; keys set to undefined are dropped, so the
-          // task result is strict JSON. Only a completed call requests controls.
-          settled =
-            result.control === undefined || settlement.ending.status !== "completed"
-              ? { kind: "model", entryId: entry.id }
-              : { kind: "model", entryId: entry.id, control: copyControl(result.control) };
-        }
-        // A call that made no nested calls, in any attempt, has no slots below it; skipping
-        // the scan keeps many leaves linear.
-        if (madeNested) removeNestedSlots(live, runtime.taskId);
-        return toolOutcome(settlement.ending, settled);
-      }),
-    );
-  });
+          // A call that made no nested calls, in any attempt, has no slots below it; skipping
+          // the scan keeps many leaves linear.
+          if (madeNested) removeNestedSlots(live, runtime.taskId);
+          return toolOutcome(settlement.ending, settled);
+        }),
+      );
+    }),
+  );
 
 type ControlDraft = { -readonly [K in keyof ToolControl]: ToolControl[K] };
 

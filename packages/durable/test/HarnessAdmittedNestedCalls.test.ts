@@ -6,10 +6,11 @@
 // - A reopened process is a second Harness over the same storage: closing the first writes back the tasks it
 //   stopped, as a deploy does.
 // - A tool that waits for its abort waits on `Effect.never`, which the invocation's interruption ends.
-// - "aborts a call admitted before the parent seals" orders the Session line by hand: the parent's `afterTool`
-//   hook, the last step before it settles, waits while a commit holds the line; the admission queues on the line
-//   first, the seal behind it. "closes admissions once the parent sealed" keeps the parent settling with a nested
-//   call that holds its abort (`stubborn`), and admits once the seal is stored.
+// - The seal is in memory, so these tests see it through what follows it: a nested call the settlement aborts
+//   (`stubborn`, which holds its abort and so keeps the parent settling) is aborted after the seal. "closes an
+//   admission queued behind the seal" orders the Session line by hand: the parent's `afterTool` hook, the last step
+//   before it settles, waits while a commit holds the line; the seal queues on the line first, the admission
+//   behind it.
 // - A crash kills the first Harness's storage (`HarnessSupport.killable`), so it writes nothing more.
 import { assert, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -32,7 +33,6 @@ import * as Signal from "../src/Signal.ts";
 import type { InvalidSignal } from "../src/Signal.ts";
 import type { Submission } from "../src/Submission.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "../src/testing/FauxModel.ts";
-import { AdmissionDoc } from "../src/internal/tool.ts";
 import * as Task from "../src/Task.ts";
 import { AgentStorage } from "../src/AgentStorage.ts";
 import { type ChatSetup, chatSetup, openChat, waitFor } from "./ChatSupport.ts";
@@ -103,16 +103,37 @@ const hangTool = (started?: Deferred.Deferred<void>) =>
     }),
   );
 
-/** Holds its abort until `release`: a call that keeps its parent settling. */
-const stubbornTool = (release: Deferred.Deferred<void>) =>
+/** The gates of a `stubborn` call: it opens `started`, then `aborting` when its abort starts, and holds it until `release`. */
+interface Stubborn {
+  readonly started: Deferred.Deferred<void>;
+  readonly aborting: Deferred.Deferred<void>;
+  readonly release: Deferred.Deferred<void>;
+}
+
+const stubborn = (): Stubborn => ({
+  started: Deferred.makeUnsafe<void>(),
+  aborting: Deferred.makeUnsafe<void>(),
+  release: Deferred.makeUnsafe<void>(),
+});
+
+/** Holds its abort until released: a call that keeps its parent settling, its abort starting after the seal. */
+const stubbornTool = (gates: Stubborn) =>
   tool("stubborn", () =>
     Effect.uninterruptibleMask((restore) =>
-      Effect.exit(restore(Effect.never)).pipe(
-        Effect.andThen(Deferred.await(release)),
+      Deferred.succeed(gates.started, undefined).pipe(
+        Effect.andThen(Effect.exit(restore(Effect.never))),
+        Effect.andThen(Deferred.succeed(gates.aborting, undefined)),
+        Effect.andThen(Deferred.await(gates.release)),
         Effect.as(AgentTool.text("stubborn")),
       ),
     ),
   );
+
+/** Starts a `stubborn` call without waiting, and returns once it runs. */
+const leaveStubborn = (api: AgentTool.Call, gates: Stubborn) =>
+  api
+    .executeTool("stubborn", {}, { key: "st", wait: false })
+    .pipe(Effect.andThen(Deferred.await(gates.started)));
 
 /** Ends the parent's run at once with `finished`. */
 const finishAtOnce = () => Effect.succeed(AgentTool.text("finished"));
@@ -134,13 +155,6 @@ const worker = (release: Deferred.Deferred<void>) =>
     },
     abort: (_task, runtime) => runtime.aborted,
   });
-
-/** Whether the parent's settlement sealed its admissions. */
-const sealed = (h: TestHarness, parent: TaskId) =>
-  Effect.map(
-    h.session.snapshot(AdmissionDoc, parent),
-    (admission) => Option.getOrUndefined(admission)?.sealed === true,
-  );
 
 /** What one run of `sandbox` saw. */
 interface SandboxRun {
@@ -818,7 +832,7 @@ describeEachBackend("nested calls admitted from outside", (backend) => {
     ),
   );
 
-  it.effect("aborts a call admitted before the parent seals, with the parent", () =>
+  it.effect("closes an admission queued behind the seal on the line", () =>
     run(backend)(
       Effect.gen(function* () {
         const setup = chatSetup();
@@ -843,22 +857,21 @@ describeEachBackend("nested calls admitted from outside", (backend) => {
         );
         const submission = yield* root.submit({ type: "input", content: "go" });
         const parent = yield* finished(Deferred.await(settling));
-        // The admission takes its place on the held line first; the seal queues behind it.
+        // The seal takes its place on the held line first; the admission queues behind it.
         const line = yield* holdLine(harness);
         yield* line.entered;
+        yield* Deferred.succeed(go, undefined);
+        yield* flush;
         const admission = yield* Effect.forkChild(
-          harness.harness.executeTool(parent, "hang", {}, { key: "early" }),
+          harness.harness.executeTool(parent, "hang", {}, { key: "late" }),
           { startImmediately: true },
         );
         yield* flush;
-        yield* Deferred.succeed(go, undefined);
-        yield* flush;
         yield* line.release;
-        const early = admitted(yield* finished(Fiber.join(admission)));
+        // Without the seal the parent's scan, ahead on the line, would miss the call this admission makes.
+        assert.deepStrictEqual(yield* finished(Fiber.join(admission)), { _tag: "Closed" });
         assert.strictEqual((yield* settle(submission)).status, "done");
         assert.strictEqual(yield* outcomeOf(harness, parent), "completed");
-        assert.strictEqual(yield* outcomeOf(harness, early.taskId), "aborted");
-        assert.isTrue((yield* finished(early.result)).isError);
         assert.deepStrictEqual(yield* liveOf(harness, root), {});
         yield* harness.close;
       }),
@@ -869,35 +882,33 @@ describeEachBackend("nested calls admitted from outside", (backend) => {
     run(backend)(
       Effect.gen(function* () {
         const setup = chatSetup();
-        const release = Deferred.makeUnsafe<void>();
+        const gates = stubborn();
         const ending = Deferred.makeUnsafe<TaskId>();
         // The parent leaves a call running that holds its abort until released, so it stays `running` while it
         // settles, after the seal.
         const sandbox = sandboxTool([], {
           admits: ["echo"],
           end: (api) =>
-            api
-              .executeTool("stubborn", {}, { key: "st", wait: false })
-              .pipe(
-                Effect.andThen(Deferred.succeed(ending, api.taskId)),
-                Effect.as(AgentTool.text("finished")),
-              ),
+            leaveStubborn(api, gates).pipe(
+              Effect.andThen(Deferred.succeed(ending, api.taskId)),
+              Effect.as(AgentTool.text("finished")),
+            ),
         });
         setup.faux.setResponses([call("sandbox"), DONE]);
         const { harness, root } = yield* open(yield* controlledStorage, setup, [
           sandbox,
           echoTool().registration,
-          stubbornTool(release),
+          stubbornTool(gates),
         ]);
         const submission = yield* root.submit({ type: "input", content: "go" });
         const parent = yield* finished(Deferred.await(ending));
-        yield* waitFor(sealed(harness, parent));
+        yield* finished(Deferred.await(gates.aborting));
         assert.strictEqual(yield* statusOf(harness, parent), "running");
         assert.deepStrictEqual(
           yield* harness.harness.executeTool(parent, "echo", {}, { key: "late" }),
           { _tag: "Closed" },
         );
-        yield* Deferred.succeed(release, undefined);
+        yield* Deferred.succeed(gates.release, undefined);
         assert.strictEqual((yield* settle(submission)).status, "done");
         assert.strictEqual(yield* outcomeOf(harness, parent), "completed");
         yield* harness.close;
@@ -1007,7 +1018,7 @@ describeEachBackend("nested calls admitted from outside", (backend) => {
         const setup = chatSetup();
         const inner = yield* AgentStorage;
         const runs: Array<SandboxRun> = [];
-        const release = Deferred.makeUnsafe<void>();
+        const gates = stubborn();
         const rerunning = Deferred.makeUnsafe<void>();
         const proceed = Deferred.makeUnsafe<void>();
         const echo = echoTool();
@@ -1023,23 +1034,21 @@ describeEachBackend("nested calls admitted from outside", (backend) => {
                 : Effect.void,
             end: (api, index) =>
               index === 0
-                ? api
-                    .executeTool("stubborn", {}, { key: "st", wait: false })
-                    .pipe(Effect.as(AgentTool.text("finished")))
+                ? leaveStubborn(api, gates).pipe(Effect.as(AgentTool.text("finished")))
                 : Effect.succeed(undefined),
             extra: { replay: "safe" },
           }),
           echo.registration,
-          stubbornTool(release),
+          stubbornTool(gates),
         ];
         setup.faux.setResponses([call("sandbox"), DONE]);
         const crashable = yield* killable(inner);
         const first = yield* open(crashable.storage, setup, tools);
         const submissionId = (yield* first.root.submit({ type: "input", content: "go" })).id;
         const parent = yield* slotTask(first.harness, first.root, "running");
-        yield* waitFor(sealed(first.harness, parent));
+        yield* finished(Deferred.await(gates.aborting));
         yield* crashable.kill;
-        yield* Deferred.succeed(release, undefined);
+        yield* Deferred.succeed(gates.release, undefined);
         yield* first.harness.close;
 
         const second = yield* open((yield* killable(inner)).storage, setup, tools);
@@ -1050,6 +1059,83 @@ describeEachBackend("nested calls admitted from outside", (backend) => {
           yield* second.harness.harness.executeTool(parent, "echo", { text: "a" }, { key: "k" }),
         );
         assert.strictEqual(textOf(yield* finished(nested.result)), "echo a");
+        yield* Deferred.succeed(proceed, undefined);
+        yield* slotTask(second.harness, second.root);
+        assert.lengthOf(runs, 2);
+        yield* second.harness.harness.signal(parent, Done, "done", {});
+        const submission = Option.getOrThrow(
+          yield* second.harness.harness.submission(submissionId),
+        );
+        assert.strictEqual((yield* settle(submission)).status, "done");
+        yield* second.harness.close;
+      }),
+    ),
+  );
+
+  it.effect("admits while the rerun of a settlement a close cut off starts, and never closes", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        const setup = chatSetup();
+        const runs: Array<SandboxRun> = [];
+        const gates = stubborn();
+        const rerunning = Deferred.makeUnsafe<void>();
+        const proceed = Deferred.makeUnsafe<void>();
+        // The first run settles with a stubborn call left, so a close cuts its settlement off after the seal; the
+        // rerun holds while it runs, then parks.
+        const tools = [
+          sandboxTool(runs, {
+            before: (_api, index) =>
+              index === 1
+                ? Deferred.succeed(rerunning, undefined).pipe(
+                    Effect.andThen(Deferred.await(proceed)),
+                  )
+                : Effect.void,
+            end: (api, index) =>
+              index === 0
+                ? leaveStubborn(api, gates).pipe(Effect.as(AgentTool.text("finished")))
+                : Effect.succeed(undefined),
+            extra: { replay: "safe" },
+          }),
+          echoTool().registration,
+          stubbornTool(gates),
+        ];
+        setup.faux.setResponses([call("sandbox"), DONE]);
+        const storage = yield* controlledStorage;
+        const first = yield* open(storage, setup, tools);
+        const submissionId = (yield* first.root.submit({ type: "input", content: "go" })).id;
+        const parent = yield* slotTask(first.harness, first.root, "running");
+        yield* finished(Deferred.await(gates.aborting));
+        const closing = yield* Effect.forkChild(first.harness.close, { startImmediately: true });
+        yield* Deferred.succeed(gates.release, undefined);
+        yield* finished(Fiber.join(closing));
+
+        // Opened without `resume`: each admission enables scheduling, as a host's request after a restart does.
+        const second = yield* openChat(storage, setup, { extensions: tools.map(toolExtension) });
+        const seen: Array<string> = [];
+        let attempts = 0;
+        while (!(yield* Deferred.isDone(rerunning))) {
+          attempts++;
+          assert.isBelow(attempts, 200, "the rerun never started");
+          const decision = yield* second.harness.harness.executeTool(
+            parent,
+            "echo",
+            { text: "a" },
+            { key: `k${attempts}` },
+          );
+          seen.push(`${decision._tag}:${yield* statusOf(second.harness, parent)}`);
+          yield* Effect.yieldNow;
+        }
+        const running = admitted(
+          yield* second.harness.harness.executeTool(parent, "echo", { text: "a" }, { key: "last" }),
+        );
+        seen.push(`Admitted:${yield* statusOf(second.harness, parent)}`);
+        assert.deepStrictEqual(
+          seen.filter((entry) => !entry.startsWith("Admitted:")),
+          [],
+          seen.join(", "),
+        );
+        assert.include(seen, "Admitted:running");
+        assert.strictEqual(textOf(yield* finished(running.result)), "echo a");
         yield* Deferred.succeed(proceed, undefined);
         yield* slotTask(second.harness, second.root);
         assert.lengthOf(runs, 2);

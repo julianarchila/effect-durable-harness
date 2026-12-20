@@ -585,9 +585,9 @@ export class ToolContext extends Context.Service<
     /**
      * Lets outside callers run `tools` as nested calls of this call (`Harness.executeTool`), for external work
      * the call started, such as a process in a sandbox, that asks to run the agent's tools while the call is
-     * parked or running, until it settles. One commit on the call's task; the consent stands while the task is live, across parks, wakes and
-     * restarts, and ends with the call. Declaring the same set again succeeds; another set fails with
-     * `InvalidNestedCall`, as does `admit` in `cancel`.
+     * parked or running, until it settles. One commit on the call's task; the consent stands while the task is
+     * live, across parks, wakes and restarts, and ends with the call. Declaring the same set again succeeds;
+     * another set fails with `InvalidNestedCall`, as does `admit` in `cancel`.
      */
     readonly admit: (
       options: AdmitOptions,

@@ -130,7 +130,9 @@ export interface AdmittedCall {
  * What `Harness.executeTool` decided against the parent's record as its commit read it: the nested call, made or
  * found under its key (`Admitted`); a parent that will never accept one (`Closed`: ended, abort-marked, settling,
  * not a tool call, or stored by another version of the tool task); a parent that admits no tool of that name
- * (`Refused`, with the tools it admits, none when it declared nothing); or no such task (`NotFound`).
+ * (`Refused`, with the tools it admits, none when it declared nothing); or no such task (`NotFound`). `Closed` is
+ * final. `Refused` is final once the parent declared its tools, as consent never changes; with none declared it is
+ * not, as the parent may still `admit`.
  *
  * @category models
  * @since 0.4.0

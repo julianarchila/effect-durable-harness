@@ -51,7 +51,14 @@ import * as scheduler from "./scheduler.ts";
 import { scanAll } from "./scan.ts";
 import * as session from "./session.ts";
 import * as Submissions from "./submissions.ts";
-import { executeNestedCall, gatedCall, keepsChildren, ToolTask, toolErrorMessage } from "./tool.ts";
+import {
+  AdmissionSeals,
+  executeNestedCall,
+  gatedCall,
+  keepsChildren,
+  ToolTask,
+  toolErrorMessage,
+} from "./tool.ts";
 import type { Reporter } from "./report.ts";
 import * as telemetry from "./telemetry.ts";
 import { addUsageState } from "./usage.ts";
@@ -229,6 +236,13 @@ export const make = <const X extends ReadonlyArray<Extension.Any>, R = never, E 
     };
 
     const sessionService = Session.of(session.serviceOf(kernel));
+    // The calls of this Harness whose settlement sealed their admissions; never stored.
+    const settling = new Set<TaskId>();
+    const seals = AdmissionSeals.of({
+      seal: (id) => void settling.add(id),
+      open: (id) => void settling.delete(id),
+      sealed: (id) => settling.has(id),
+    });
 
     const opened = yield* scheduler.make({
       kernel,
@@ -236,9 +250,13 @@ export const make = <const X extends ReadonlyArray<Extension.Any>, R = never, E 
       // SAFETY: the context holds every service the handlers of these extensions and the built-in tasks
       // require. The `Session` too, so every handler reaches its session per call.
       services: Context.add(
-        Context.add(services, Session, sessionService),
-        InstalledTasks,
-        installedTasks(tasks, extensionOf, services),
+        Context.add(
+          Context.add(services, Session, sessionService),
+          InstalledTasks,
+          installedTasks(tasks, extensionOf, services),
+        ),
+        AdmissionSeals,
+        seals,
       ) as Context.Context<never>,
       wakeups,
       limitsRestarts: (kind) => LIMITS_RESTARTS.has(kind),
@@ -538,6 +556,7 @@ export const make = <const X extends ReadonlyArray<Extension.Any>, R = never, E 
                 commit: (change) => kernel.commitWith(change),
                 awaitTask: (id) => harness.awaitTask(id),
                 snapshot: kernel.snapshot,
+                sealed: seals.sealed,
               },
               { parent, name, args, key: nestedOptions.key, progress: nestedOptions.progress },
             );

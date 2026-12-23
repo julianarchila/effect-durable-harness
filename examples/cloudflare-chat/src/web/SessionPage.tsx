@@ -21,9 +21,10 @@ import {
 } from "@effect-durable-harness/host/SessionProtocol";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { ROOT_CONVERSATION_ID } from "../protocol.ts";
-import { inputOf, subagentOf, typingNames } from "./chat.ts";
+import { ROOT_CONVERSATION_ID, fileName, withAttachments } from "../protocol.ts";
+import { commandOf, inputOf, subagentOf, typingNames } from "./chat.ts";
 import { Markdown } from "./Markdown.tsx";
+import { type Office, fileUrl, upload, useOffice } from "./office.ts";
 
 const TYPING_IDLE_MS = 3_000;
 const showJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
@@ -92,6 +93,12 @@ const Session = ({ client, sessionId, username, onRename }: SessionProps) => {
         }),
       ),
     );
+  const entries = conversation.status === "ready" ? conversation.entries : [];
+  const results = entries.filter((entry) => entry.role === "tool").length;
+  const used = entries.some(
+    (entry) => entry.toolResult?.name === "bash" || (entry.role === "user" && hasFiles(entry.text)),
+  );
+  const office = useOffice(sessionId, used, `${results} ${conversation.running}`);
   const actions: Actions = {
     open: setWatched,
     create: () => run(client.create(), setWatched),
@@ -123,18 +130,33 @@ const Session = ({ client, sessionId, username, onRename }: SessionProps) => {
         onCreate={actions.create}
       />
       <section className="conversation" aria-label={`Conversation ${watched}`}>
-        <Transcript watched={watched} conversation={conversation} actions={actions} />
+        <Transcript
+          watched={watched}
+          conversation={conversation}
+          actions={actions}
+          files={office.available}
+        />
         <Composer
           key={watched}
           actions={actions}
           typing={typingNames(conversation.peers)}
           error={error}
           busy={conversation.running}
+          sessionId={sessionId}
+          office={office}
         />
       </section>
-      <Activity tasks={session.activity} onOpen={actions.open} />
+      <aside className="side">
+        <Activity tasks={session.activity} onOpen={actions.open} />
+        {office.available ? <OfficePanels sessionId={sessionId} office={office} /> : null}
+      </aside>
     </div>
   );
+};
+
+const hasFiles = (text: string) => {
+  const input = inputOf(text);
+  return input.kind === "user" && input.files.length > 0;
 };
 
 const CopyLink = () => {
@@ -217,9 +239,11 @@ interface TranscriptProps {
   readonly watched: number;
   readonly conversation: ConversationSnapshot;
   readonly actions: Actions;
+  /** Whether the agent works on attached files. */
+  readonly files: boolean;
 }
 
-const Transcript = ({ watched, conversation, actions }: TranscriptProps) => {
+const Transcript = ({ watched, conversation, actions, files }: TranscriptProps) => {
   const end = useRef<HTMLDivElement>(null);
   // Follows the newest entry, not the count: loading earlier history keeps the reader where they are.
   const newest = conversation.entries.at(-1)?.id;
@@ -237,8 +261,9 @@ const Transcript = ({ watched, conversation, actions }: TranscriptProps) => {
     <div className="transcript" aria-live="polite">
       {conversation.entries.length === 0 && conversation.live === undefined ? (
         <p className="empty">
-          Nothing here yet. Ask about the weather, roll dice, schedule a reminder, or search past
-          conversations.
+          {files
+            ? "Nothing here yet. Attach a spreadsheet and say what to do with it, or just ask."
+            : "Nothing here yet. Ask about the weather, roll dice, schedule a reminder, or search past conversations."}
         </p>
       ) : null}
       {conversation.items.map((item) => {
@@ -300,7 +325,7 @@ const Transcript = ({ watched, conversation, actions }: TranscriptProps) => {
       {conversation.sending.map((item) => (
         <article key={item.requestId} className="message user queued">
           <div className="meta">sending</div>
-          <div className="text">{item.content}</div>
+          <div className="text">{inputOf(item.content).text}</div>
         </article>
       ))}
       <div ref={end} />
@@ -337,6 +362,7 @@ const Entry = ({ entry, onFork, onOpen }: EntryProps) => {
             </button>
           </div>
           <div className="text">{input.text}</div>
+          <Attached names={input.files} />
         </article>
       );
     }
@@ -349,9 +375,7 @@ const Entry = ({ entry, onFork, onOpen }: EntryProps) => {
           </div>
           {entry.text === "" ? null : <Markdown text={entry.text} />}
           {entry.toolCalls.map((call) => (
-            <div key={call.callId} className="call">
-              <code>{call.name}</code> <code className="args">{showJson(call.args)}</code>
-            </div>
+            <ToolCall key={call.callId} name={call.name} args={call.args} />
           ))}
           {entry.stopped === undefined ? null : (
             <div className="notice">Stopped: {entry.stopped}</div>
@@ -381,6 +405,31 @@ const Entry = ({ entry, onFork, onOpen }: EntryProps) => {
   }
 };
 
+const Attached = ({ names }: { readonly names: ReadonlyArray<string> }) =>
+  names.length === 0 ? null : (
+    <div className="attached">
+      {names.map((name) => (
+        <span key={name} className="chip">
+          {name}
+        </span>
+      ))}
+    </div>
+  );
+
+const ToolCall = ({ name, args }: { readonly name: string; readonly args: Schema.Json }) => {
+  const command = commandOf(name, args);
+  return command === undefined ? (
+    <div className="call">
+      <code>{name}</code> <code className="args">{showJson(args)}</code>
+    </div>
+  ) : (
+    <div className="call">
+      <code>{name}</code>
+      <pre className="command">{command}</pre>
+    </div>
+  );
+};
+
 interface ToolSlotProps {
   readonly tool: ConversationState.LiveToolView;
   readonly onOpen: (conversationId: number) => void;
@@ -402,16 +451,56 @@ const ToolSlot = ({ tool, onOpen }: ToolSlotProps) => {
   );
 };
 
+/** The files of the message being written, uploaded as they are picked. */
+const useAttachments = (sessionId: string, office: Office) => {
+  const [files, setFiles] = useState<ReadonlyArray<string>>([]);
+  const [pending, setPending] = useState(0);
+  const [failure, setFailure] = useState<string>();
+  const attach = (picked: ReadonlyArray<File>) => {
+    setFailure(undefined);
+    for (const file of picked) {
+      if (fileName(file.name) === undefined) {
+        setFailure(`${file.name}: rename it without slashes or brackets`);
+        continue;
+      }
+      setPending((count) => count + 1);
+      upload(sessionId, file)
+        .then(() => {
+          setFiles((names) => (names.includes(file.name) ? names : [...names, file.name]));
+          office.refresh();
+        })
+        .catch((cause: unknown) =>
+          setFailure(cause instanceof Error ? cause.message : `Could not upload ${file.name}`),
+        )
+        .finally(() => setPending((count) => count - 1));
+    }
+  };
+  return {
+    files,
+    uploading: pending > 0,
+    failure,
+    attach,
+    remove: (name: string) => setFiles((names) => names.filter((one) => one !== name)),
+    clear: () => setFiles([]),
+  };
+};
+
 interface ComposerProps {
   readonly actions: Actions;
   readonly typing: ReadonlyArray<string>;
   readonly error: string | undefined;
   /** The agent is working: a message can steer the run or follow it up. */
   readonly busy: boolean;
+  readonly sessionId: string;
+  readonly office: Office;
 }
 
-const Composer = ({ actions, typing, error, busy }: ComposerProps) => {
+const Composer = ({ actions, typing, error, busy, sessionId, office }: ComposerProps) => {
+  const { files, uploading, failure, attach, remove, clear } = useAttachments(sessionId, office);
+  const picker = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState("");
+  /** Set when the message was sent before its files were up: it goes once they are. */
+  const [waiting, setWaiting] = useState<WhenBusy>();
   const idle = useRef<ReturnType<typeof setTimeout>>(undefined);
   const active = useRef(false);
   // The latest actions, for the unmount cleanup: they are a new object on every render.
@@ -434,10 +523,21 @@ const Composer = ({ actions, typing, error, busy }: ComposerProps) => {
   const send = (whenBusy: WhenBusy) => {
     const content = draft.trim();
     if (content === "") return;
-    actions.submit(content, whenBusy);
+    if (uploading) {
+      setWaiting(whenBusy);
+      return;
+    }
+    actions.submit(withAttachments(content, files), whenBusy);
     setDraft("");
+    clear();
     setTyping(false);
   };
+  useEffect(() => {
+    if (uploading || waiting === undefined) return;
+    setWaiting(undefined);
+    // A failed upload keeps the message: it would arrive without its file.
+    if (failure === undefined) send(waiting);
+  }, [uploading, waiting, failure]);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -447,6 +547,14 @@ const Composer = ({ actions, typing, error, busy }: ComposerProps) => {
   return (
     <form
       className="composer"
+      onDragOver={(event) => {
+        if (office.available) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!office.available) return;
+        event.preventDefault();
+        attach([...event.dataTransfer.files]);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         send("followUp");
@@ -457,8 +565,48 @@ const Composer = ({ actions, typing, error, busy }: ComposerProps) => {
           ? null
           : `${typing.join(", ")} ${typing.length === 1 ? "is" : "are"} typing…`}
         {error === undefined ? null : <span className="error">{error}</span>}
+        {failure === undefined ? null : <span className="error">{failure}</span>}
       </div>
+      {files.length === 0 && !uploading ? null : (
+        <div className="attached">
+          {files.map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="chip"
+              title={`Detach ${name}`}
+              aria-label={`Detach ${name}`}
+              onClick={() => remove(name)}
+            >
+              {name} ×
+            </button>
+          ))}
+          {uploading ? (
+            <span className="chip">
+              {waiting === undefined ? "Uploading…" : "Uploading, then sending…"}
+            </span>
+          ) : null}
+        </div>
+      )}
       <div className="composer-row">
+        {office.available ? (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                attach([...(event.target.files ?? [])]);
+                // The same file can be picked again.
+                event.target.value = "";
+              }}
+            />
+            <button type="button" className="secondary" onClick={() => picker.current?.click()}>
+              Attach
+            </button>
+          </>
+        ) : null}
         <textarea
           aria-label="Message"
           rows={2}
@@ -486,7 +634,11 @@ const Composer = ({ actions, typing, error, busy }: ComposerProps) => {
             Steer
           </button>
         ) : null}
-        <button type="submit" className="primary" disabled={draft.trim() === ""}>
+        <button
+          type="submit"
+          className="primary"
+          disabled={draft.trim() === "" || waiting !== undefined}
+        >
           {busy ? "Queue" : "Send"}
         </button>
       </div>
@@ -500,7 +652,7 @@ interface ActivityProps {
 }
 
 const Activity = ({ tasks, onOpen }: ActivityProps) => (
-  <aside className="activity" aria-label="Activity">
+  <section className="activity" aria-label="Activity">
     <h2>Activity</h2>
     {tasks.length === 0 ? <p className="empty">No tasks running.</p> : null}
     <ul>
@@ -525,5 +677,56 @@ const Activity = ({ tasks, onOpen }: ActivityProps) => (
         </li>
       ))}
     </ul>
-  </aside>
+  </section>
 );
+
+interface OfficePanelsProps {
+  readonly sessionId: string;
+  readonly office: Office;
+}
+
+const OfficePanels = ({ sessionId, office }: OfficePanelsProps) => (
+  <>
+    <section className="activity" aria-label="Files">
+      <h2>Files</h2>
+      {office.files.length === 0 ? <p className="empty">Attach a file to a message.</p> : null}
+      <ul>
+        {office.files.map((file) => (
+          <li key={file.name} className="file">
+            <a href={fileUrl(sessionId, file.name)} download={file.name}>
+              {file.name}
+            </a>
+            <span className="file-size">{bytes(file.size)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+    <section className="activity" aria-label="Invoices">
+      <h2>Invoices</h2>
+      {office.invoices.length === 0 ? <p className="empty">None issued.</p> : null}
+      <ul>
+        {office.invoices.map((invoice) => (
+          <li key={invoice.id} className="task">
+            <div className="task-head">
+              <code>{invoice.id}</code>
+              <span>{dollars.format(invoice.amount_usd)}</span>
+            </div>
+            <div className="task-meta">
+              <span>{invoice.customer_id}</span>
+              <span>{invoice.concept}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  </>
+);
+
+const dollars = new Intl.NumberFormat("en", { style: "currency", currency: "USD" });
+
+const bytes = (size: number) =>
+  size < 1024
+    ? `${size} B`
+    : size < 1024 ** 2
+      ? `${Math.round(size / 1024)} KB`
+      : `${(size / 1024 ** 2).toFixed(1)} MB`;

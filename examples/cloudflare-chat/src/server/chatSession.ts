@@ -8,6 +8,7 @@
  * - The session socket is the host's (`Host.socket`): every connection carries its display name, which attributes
  *   its prompts, and a typing presence per watched conversation.
  */
+import type { Harness } from "@effect-durable-harness/core/Harness";
 import * as Host from "@effect-durable-harness/host/Host";
 import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
@@ -54,9 +55,25 @@ export const chatSocket = Host.socket({
   presence: Schema.Struct({ typing: Schema.Boolean }),
 });
 
+/** The chat's own methods over a started host, for an engine whose object has more: makes sure the root exists. */
+export const sessionMethods = Effect.fnUntraced(function* (
+  host: {
+    readonly harness: Harness["Service"];
+    readonly abort: (reason: string) => Effect.Effect<void>;
+  },
+  model: ChatModel["Service"],
+) {
+  // Every client watches the root first.
+  yield* host.harness.ensureRoot().pipe(Effect.orDie);
+  return {
+    crash: () =>
+      model.ref.provider === FAUX.provider ? host.abort("chat: crash (test)") : Effect.void,
+  } satisfies SessionMethods;
+});
+
 /**
- * The instance phase, over an agent bound in the class phase by the engine's `Host.agent`: starts it, makes sure the
- * root exists (every client watches it first) and serves `SessionMethods`.
+ * The instance phase, over an agent bound in the class phase by the engine's `Host.agent`: starts it and serves
+ * `SessionMethods`.
  */
 export const serveSession = Effect.fnUntraced(function* <ROut, C, State, Socket>(
   agent: Host.HostedAgent<ROut, C, State, Socket>,
@@ -65,10 +82,6 @@ export const serveSession = Effect.fnUntraced(function* <ROut, C, State, Socket>
   // @effect-diagnostics-next-line returnEffectInGen:off
   return Effect.gen(function* () {
     const host = yield* agent.start;
-    yield* host.harness.ensureRoot().pipe(Effect.orDie);
-    return host.methods<SessionMethods>({
-      crash: () =>
-        model.ref.provider === FAUX.provider ? host.abort("chat: crash (test)") : Effect.void,
-    });
+    return host.methods<SessionMethods>(yield* sessionMethods(host, model));
   });
 });

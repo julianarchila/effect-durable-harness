@@ -54,6 +54,11 @@ export class Sessions extends HttpApiGroup.make("sessions")
     }),
   )
   .add(
+    HttpApiEndpoint.delete("destroy", "/session/:name", {
+      params: SessionParams,
+    }),
+  )
+  .add(
     HttpApiEndpoint.post("crash", "/session/:name/crash", {
       params: SessionParams,
     }),

@@ -16,8 +16,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as OtlpExporter from "effect/observability/OtlpExporter";
@@ -227,6 +229,52 @@ describe("Host", () => {
       yield* quiet(instance.harness);
       assert.isUndefined(world.alarm);
       yield* Scope.close(scope, Exit.void);
+    }),
+  );
+
+  it.effect("destroy ends the work, releases, erases the storage and resets the instance", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld();
+      const scope = yield* Scope.make();
+      const instance = yield* start(world, scope);
+      const task = yield* createHold(instance.harness, 60_000);
+      yield* running(instance.harness);
+      let status: string | undefined;
+      yield* instance.destroy(
+        Effect.gen(function* () {
+          // The Session still reads, and its work is over.
+          const harness = yield* Harness.Harness;
+          const record = yield* harness.getTask(task);
+          status = Option.getOrUndefined(record)?.state.status;
+        }),
+      );
+      assert.strictEqual(status, "terminal");
+      const tables = yield* world.sql`SELECT name FROM sqlite_master WHERE type = 'table'`;
+      assert.deepStrictEqual(tables, []);
+      assert.isUndefined(world.alarm);
+      assert.deepStrictEqual(world.aborts, [], "the answer leaves before the reset");
+      yield* TestClock.adjust("100 millis");
+      assert.deepStrictEqual(world.aborts, ["durable: the Session was destroyed"]);
+
+      const next = yield* Scope.make();
+      const fresh = yield* start(world, next);
+      assert.strictEqual((yield* Stream.runCollect(fresh.harness.conversations())).length, 0);
+      yield* Scope.close(next, Exit.void);
+    }),
+  );
+
+  it.effect("a release that fails leaves the Session and its storage, to destroy again", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld();
+      const scope = yield* Scope.make();
+      const instance = yield* start(world, scope);
+      yield* instance.harness.ensureRoot();
+      const failed = yield* Effect.flip(instance.destroy(Effect.fail("down" as const)));
+      assert.strictEqual(failed, "down");
+      assert.strictEqual((yield* Stream.runCollect(instance.harness.conversations())).length, 1);
+      yield* instance.destroy();
+      yield* TestClock.adjust("100 millis");
+      assert.strictEqual(world.aborts.length, 1);
     }),
   );
 

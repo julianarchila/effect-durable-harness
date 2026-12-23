@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Signal from "@effect-durable-harness/core/Signal";
 import * as Bridge from "../src/Bridge.ts";
 import * as Memory from "../src/Memory.ts";
-import { SandboxDoc } from "../src/Sandbox.ts";
+import { destroyAll } from "../src/Sandbox.ts";
 import * as Tools from "../src/Tools.ts";
 import {
   SecretLive,
@@ -156,6 +156,10 @@ const interpreter =
       return Effect.as(process.print(`${process.command.slice(5)}\n`), 0);
     }
     if (process.command === "exit 3") return Effect.succeed(3);
+    if (process.command === "long") {
+      const lines = Array.from({ length: 5_000 }, (_, index) => `line ${index}\n`);
+      return Effect.as(process.print(lines.join("")), 7);
+    }
     const path = process.command.split(" ")[1] ?? "";
     const code = Option.getOrElse(process.readFile(path), () => "");
     const program = new Map<string, Memory.Interpreter>(Object.entries(programs(gate))).get(code);
@@ -178,6 +182,7 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
     const model = scriptedModel({
       bash: { tool: "bash", args: { command: "echo hello" } },
       fail: { tool: "bash", args: { command: "exit 3" } },
+      long: { tool: "bash", args: { command: "long" } },
       sum: { tool: "run_in_sandbox", args: { language: "python", code: "sum" } },
       gated: { tool: "run_in_sandbox", args: { language: "python", code: "gated" } },
       forbidden: { tool: "run_in_sandbox", args: { language: "python", code: "forbidden" } },
@@ -395,5 +400,35 @@ describe("Sandbox", () => {
         assert.strictEqual(runs["approve"], 1);
         yield* opened.close;
       }),
+  );
+
+  it.live("destroyAll destroys the sandboxes the conversations made, and can be repeated", () =>
+    Effect.gen(function* () {
+      const { sandboxes, openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      const submission = yield* opened.root.submit({ type: "input", content: "sum" });
+      yield* submission.await.pipe(Effect.timeout("5 seconds"));
+      assert.strictEqual(sandboxes.made(), 1);
+      const destroy = destroyAll.pipe(
+        Effect.provide(sandboxes.layer),
+        Effect.provideContext(opened.context),
+      );
+      yield* destroy;
+      assert.strictEqual(sandboxes.made(), 0);
+      yield* destroy;
+      yield* opened.close;
+    }),
+  );
+
+  it.live("a long output keeps its end and the exit code", () =>
+    Effect.gen(function* () {
+      const { openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      const submission = yield* opened.root.submit({ type: "input", content: "long" });
+      yield* submission.await.pipe(Effect.timeout("5 seconds"));
+      const [result] = yield* toolResults(opened.root);
+      assert.match(textOf(result), /line 4999\n\n\[exit code 7\]/u);
+      yield* opened.close;
+    }),
   );
 });

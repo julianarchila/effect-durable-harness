@@ -42,6 +42,8 @@ export const api = Effect.gen(function* () {
         return stub.transcript();
       case "crash":
         return stub.crash();
+      case "destroy":
+        return stub.destroy();
       case "orphanTask":
         return stub.orphanTask(Number(first), Number(second));
       case "broadcast":

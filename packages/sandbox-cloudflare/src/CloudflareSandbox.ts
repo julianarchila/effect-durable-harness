@@ -111,14 +111,24 @@ HARNESS_RUN_DIR="$d" HARNESS_CWD="$3" setsid sh "$d/run.sh" > /dev/null 2>&1 < /
 echo $! > "$d/pid"
 echo started`;
 
-/** Runs the command, records its exit code, and reports the exit to the bridge. */
-const RUNNER = `d="$HARNESS_RUN_DIR"
-cd "$HARNESS_CWD" 2>/dev/null || cd /workspace
-sh "$d/cmd" > "$d/out" 2>&1
-echo $? > "$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"
+/**
+ * Runs the command, records its exit code, and reports the exit to the bridge. Python loads what the report needs
+ * while the command runs: on Cloudflare its first start after some 15 s took about 10 s, which delayed every exit.
+ */
+const RUNNER = `cd "$HARNESS_CWD" 2>/dev/null || cd /workspace
 python3 - <<'PY'
-import json, os, time, urllib.error, urllib.request
-code = int(open(os.environ["HARNESS_RUN_DIR"] + "/exit").read())
+import os, subprocess
+d = os.environ["HARNESS_RUN_DIR"]
+with open(d + "/out", "wb") as out:
+    command = subprocess.Popen(["sh", d + "/cmd"], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+import json, time, urllib.error, urllib.request
+code = command.wait()
+# Killed by a signal: the shell's convention.
+if code < 0:
+    code = 128 - code
+with open(d + "/exit.tmp", "w") as file:
+    file.write(str(code))
+os.rename(d + "/exit.tmp", d + "/exit")
 body = json.dumps({"_tag": "Exit", "exitCode": code}).encode()
 for attempt in range(8):
     try:
@@ -128,17 +138,20 @@ for attempt in range(8):
         ), timeout=30)
         break
     except urllib.error.HTTPError as e:
-        if e.code < 500:
+        # Final only when the bridge itself refused it; a reset or a deploy in progress answers without it.
+        if e.code < 500 and b'"_tag"' in e.read():
             break
-        time.sleep(min(2 ** attempt, 30))
     except Exception:
-        time.sleep(min(2 ** attempt, 30))
+        pass
+    time.sleep(min(2 ** attempt, 30))
 PY`;
 
 const STATUS = `d=${RUNS}/$1
 [ -d "$d" ] || { echo missing; exit 0; }
 [ -f "$d/exit" ] && { echo "exited $(cat "$d/exit")"; exit 0; }
-kill -0 "$(cat "$d/pid" 2>/dev/null)" 2>/dev/null && { echo running; exit 0; }
+pid=$(cat "$d/pid" 2>/dev/null)
+# A killed runner stays a zombie when the image's first process reaps none, and \`kill -0\` still finds it.
+kill -0 "$pid" 2>/dev/null && ! grep -q ') Z' "/proc/$pid/stat" 2>/dev/null && { echo running; exit 0; }
 echo "exited -1"`;
 
 const KILL = `d=${RUNS}/$1

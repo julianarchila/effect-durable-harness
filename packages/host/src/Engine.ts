@@ -105,6 +105,11 @@ export class Engine extends Context.Service<
      */
     readonly abort: (reason: string) => Effect.Effect<void>;
     /**
+     * Deletes everything the instance stores, the application's own tables and the alarm included; durable when it
+     * returns. Nothing uses `sql` or `alarm` afterwards: the host resets the instance (`abort`).
+     */
+    readonly erase: Effect.Effect<void, StorageFailure>;
+    /**
      * Runs `effect` when the engine stops the instance without discarding its memory (Rivet's sleep): the host closes
      * the instance's scope there, so no Session outlives its activation. A no-op on an engine that evicts the whole
      * isolate (Cloudflare).

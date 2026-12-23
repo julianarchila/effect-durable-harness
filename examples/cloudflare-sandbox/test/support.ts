@@ -19,6 +19,12 @@ export const submit = (url: string, name: string, text: string) =>
 export const status = (url: string, name: string) =>
   retried(Effect.flatMap(client(url), (api) => api.sessions.status({ params: { name } })));
 
+/** Deletes the Session. Not retried: a repeated call would answer for the empty Session it made. */
+export const destroySession = (url: string, name: string) =>
+  Effect.flatMap(client(url), (api) => api.sessions.destroy({ params: { name } })).pipe(
+    Effect.orDie,
+  );
+
 /** Resets the object; its own failure (the reset cuts the call) is expected. */
 export const crash = (url: string, name: string) =>
   Effect.flatMap(client(url), (api) => api.sessions.crash({ params: { name } })).pipe(

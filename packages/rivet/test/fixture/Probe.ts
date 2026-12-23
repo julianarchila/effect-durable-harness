@@ -412,6 +412,8 @@ const probeMethods = (host: Host.Instance<typeof User.Type, Instance>) =>
         ),
       /** Resets the activation, as a crash does: the next call starts a fresh one from storage. */
       crash: () => host.abort("probe: crash"),
+      /** Deletes the Session. */
+      destroy: () => Effect.orDie(host.destroy()),
       /**
        * Commits a runnable task straight to storage, bypassing the Session, so nothing in memory knows about it:
        * only the alarm the commit armed can run it. Answers the alarm right after the commit.

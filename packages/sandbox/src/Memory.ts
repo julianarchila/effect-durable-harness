@@ -68,13 +68,22 @@ export interface MemorySandboxes {
   readonly connect: (serve: Serve | undefined) => void;
   /** How many processes started under a run id, across sandboxes. */
   readonly spawns: (id: string) => number;
-  /** How many sandboxes were made. */
+  /** How many sandboxes exist. */
   readonly made: () => number;
   /** Forgets every run of every sandbox, as a replaced container would. */
   readonly reset: Effect.Effect<void>;
 }
 
 const BRIDGE_URL = "http://bridge.memory";
+
+/** Kills every process and forgets its run. */
+const stopRuns = (state: SandboxState) =>
+  Effect.gen(function* () {
+    for (const run of state.runs.values()) {
+      if (run.fiber !== undefined) yield* Fiber.interrupt(run.fiber);
+    }
+    state.runs.clear();
+  });
 
 export const make = (
   interpreter: Interpreter,
@@ -182,7 +191,12 @@ export const make = (
             }
             return handle(ref, state);
           }),
-        destroy: (ref) => Effect.sync(() => void sandboxes.delete(ref.id)),
+        destroy: (ref) =>
+          Effect.gen(function* () {
+            const state = sandboxes.get(ref.id);
+            sandboxes.delete(ref.id);
+            if (state !== undefined) yield* stopRuns(state);
+          }),
       }),
     );
 
@@ -194,12 +208,7 @@ export const make = (
       spawns: (id) => spawned.get(id) ?? 0,
       made: () => sandboxes.size,
       reset: Effect.gen(function* () {
-        for (const state of sandboxes.values()) {
-          for (const run of state.runs.values()) {
-            if (run.fiber !== undefined) yield* Fiber.interrupt(run.fiber);
-          }
-          state.runs.clear();
-        }
+        for (const state of sandboxes.values()) yield* stopRuns(state);
       }),
     };
   });

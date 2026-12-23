@@ -40,6 +40,9 @@ export default class Api extends Cloudflare.Worker<Api>()(
         .handle("status", ({ params }) =>
           sessions.getByName(params.name).status().pipe(Effect.orDie),
         )
+        .handle("destroy", ({ params }) =>
+          sessions.getByName(params.name).destroy().pipe(Effect.orDie),
+        )
         .handle("crash", ({ params }) =>
           sessions
             .getByName(params.name)

@@ -142,6 +142,24 @@ test(
 );
 
 test(
+  "destroying a Session answers, erases its storage and leaves an empty one to the next call",
+  Effect.gen(function* () {
+    const { url } = yield* stack;
+    const name = objectName("destroy");
+    const before = yield* state(url, name);
+    const id = yield* call<number>(url, name, "startTask", "probe.busy", {
+      chunks: 100,
+      chunkMs: 500,
+    });
+    yield* call(url, name, "destroy");
+    yield* idle("2 seconds");
+    const after = yield* state(url, name);
+    expect(after.instance).not.toBe(before.instance);
+    expect(yield* task(url, name, id)).toBeNull();
+  }),
+);
+
+test(
   "a commit that leaves a live task arms the alarm before it, which recovers it after a reset",
   Effect.gen(function* () {
     const { url } = yield* stack;

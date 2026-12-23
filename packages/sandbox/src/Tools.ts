@@ -105,6 +105,7 @@ export const bash = (options: BashOptions = {}) => {
     parameters: Schema.Struct({ command: Schema.String, cwd: Schema.optional(Schema.String) }),
     details: Run.RunDetails,
     replay: "safe",
+    outputLimits: { retain: "tail", maxBytes: run.maxOutputBytes },
     execute: (args, call) =>
       Effect.gen(function* () {
         if (tools !== undefined && call.checkpoint === undefined) {
@@ -147,6 +148,7 @@ export const codeMode = (options: CodeModeOptions) => {
     parameters: Schema.Struct({ language: Language, code: Schema.String }),
     details: Run.RunDetails,
     replay: "safe",
+    outputLimits: { retain: "tail", maxBytes: run.maxOutputBytes },
     execute: (args, call) =>
       Effect.gen(function* () {
         const path = `/tmp/harness/code/${runId(call.key("run"))}.${args.language === "python" ? "py" : "sh"}`;

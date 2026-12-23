@@ -83,7 +83,7 @@ except Exception as e:
 Each call is a keyed nested call of the tool call that started this program: it runs once, and a retry
 gets the same answer.
 """
-import fcntl, json, os, time, urllib.error, urllib.request
+import fcntl, http.client, json, os, time, urllib.error, urllib.request
 
 _BRIDGE = os.environ["HARNESS_BRIDGE"]
 _TOKEN = os.environ["HARNESS_TOKEN"]
@@ -107,6 +107,19 @@ def _next_seq():
         return n
 
 
+def _refusal(error):
+    # Only the bridge's own error is an answer. Anything else (a reset that cut the call, a deploy in progress)
+    # never got one, and the call's key makes a retry safe.
+    try:
+        body = json.loads(error.read())
+        if error.code != 504 and body["_tag"].startswith("Bridge"):
+            return body["message"]
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, http.client.HTTPException):
+        pass
+    # The API could not read the request: the same one fails again.
+    return "Invalid arguments: a JSON object is required" if error.code == 400 else None
+
+
 def call(tool, args):
     seq = _next_seq()
     body = json.dumps({"_tag": "Call", "tool": tool, "args": args}).encode()
@@ -120,16 +133,12 @@ def call(tool, args):
             with urllib.request.urlopen(req, timeout=330) as res:
                 return json.loads(res.read())["ok"]
         except urllib.error.HTTPError as e:
-            payload = e.read().decode()
-            if e.code in (502, 503, 504):
-                time.sleep(min(2 ** attempt, 30))
-                continue
-            try:
-                raise ToolError(json.loads(payload).get("message", payload))
-            except ValueError:
-                raise ToolError(payload)
-        except urllib.error.URLError:
-            time.sleep(min(2 ** attempt, 30))
+            message = _refusal(e)
+            if message is not None:
+                raise ToolError(message)
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(min(2 ** attempt, 30))
     raise ToolError(f"{tool}: the harness did not answer")
 
 

@@ -86,7 +86,7 @@ export const open = (
         Effect.provideService(Session, Context.get(context, Session)),
         Effect.provideService(Bridge.BridgeSecret, Context.get(context, Bridge.BridgeSecret)),
       );
-    return { harness, root, reports, serve, close: Scope.close(scope, Exit.void) };
+    return { context, harness, root, reports, serve, close: Scope.close(scope, Exit.void) };
   });
 
 export const toolResults = (conversation: Harness.Conversation) =>

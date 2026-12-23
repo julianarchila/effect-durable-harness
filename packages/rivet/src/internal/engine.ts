@@ -79,6 +79,24 @@ const socket = (native: Rivet.WebSocket): EngineSocket => ({
     ),
 });
 
+/** Alchemy's `deleteAll` clears its key-value table and keeps SQL tables: those are dropped here, but the platform's. */
+const erase = (storage: Rivet.DurableObjectState["Service"]["storage"]) =>
+  Effect.gen(function* () {
+    yield* storage.deleteAlarm();
+    yield* storage.transaction(
+      Effect.gen(function* () {
+        const cursor = yield* storage.sql.exec<{ name: string }>(
+          `SELECT name FROM sqlite_master WHERE type = 'table'
+             AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_alchemy_*' AND name NOT GLOB '_rivet*'`,
+        );
+        for (const { name } of yield* cursor.toArray()) {
+          yield* storage.sql.exec(`DROP TABLE "${name.replaceAll('"', '""')}"`);
+        }
+        yield* storage.deleteAll();
+      }),
+    );
+  });
+
 export const adapter: EngineAdapter<Rivet.DurableObjectState | RuntimeContext, Rivet.WebSocket> = {
   layer: Layer.effect(
     Engine,
@@ -100,6 +118,7 @@ export const adapter: EngineAdapter<Rivet.DurableObjectState | RuntimeContext, R
         keepAwake: Effect.never,
         waitUntil: (effect) => state.waitUntil(effect),
         abort: (reason) => state.abort(reason),
+        erase: storageCall("Failed to erase the storage", erase(storage)),
         onStop: (effect) => state.onStop(effect),
         // The host checks the upgrade header before it accepts.
         upgrade: Rivet.upgrade().pipe(

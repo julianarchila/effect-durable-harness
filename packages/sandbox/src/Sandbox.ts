@@ -8,10 +8,13 @@
  */
 import type * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Doc from "@effect-durable-harness/core/Doc";
+import { Harness } from "@effect-durable-harness/core/Harness";
+import { Session } from "@effect-durable-harness/core/Session";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 /** What a stored sandbox is: enough to reconnect, never a live handle. */
 export const SandboxRef = Schema.Struct({
@@ -85,6 +88,7 @@ export class SandboxProvider extends Context.Service<
     readonly ensure: (key: string) => Effect.Effect<SandboxRef, SandboxError>;
     /** Reconnects to a stored sandbox, starting it again when it stopped. */
     readonly connect: (ref: SandboxRef) => Effect.Effect<Handle, SandboxError>;
+    /** Deletes a sandbox with its files and processes. A no-op for one that is gone. */
     readonly destroy: (ref: SandboxRef) => Effect.Effect<void, SandboxError>;
     /** Where a process inside the sandbox reaches the bridge (`Bridge`), e.g. `http://harness.internal`. */
     readonly bridgeUrl: string;
@@ -127,6 +131,30 @@ export const acquire = Effect.fnUntraced(function* (call: AgentTool.Call) {
     }),
   );
   return yield* provider.connect(ref);
+});
+
+/**
+ * Destroys the sandbox of every conversation, for a host that deletes the Session: `host.destroy(Sandbox.destroyAll)`,
+ * which first ends the work that uses them. The references stay, so a run that failed halfway can be repeated.
+ */
+export const destroyAll = Effect.gen(function* () {
+  const provider = yield* SandboxProvider;
+  const harness = yield* Harness;
+  const session = yield* Session;
+  const conversations = yield* Stream.runCollect(harness.conversations());
+  const refs = new Map<string, SandboxRef>();
+  for (const { id } of conversations) {
+    const doc = yield* session.snapshot(SandboxDoc, id);
+    // Conversations may share one sandbox.
+    if (Option.isSome(doc) && doc.value.ref !== undefined)
+      refs.set(doc.value.ref.id, doc.value.ref);
+  }
+  // One that fails does not keep the others: every sandbox is tried, then the first failure is the answer.
+  const failures: Array<SandboxError> = [];
+  for (const ref of refs.values()) {
+    yield* Effect.catch(provider.destroy(ref), (error) => Effect.sync(() => failures.push(error)));
+  }
+  if (failures[0] !== undefined) return yield* failures[0];
 });
 
 /** A run id from a call key: the characters a path and a shell word take without quoting. */

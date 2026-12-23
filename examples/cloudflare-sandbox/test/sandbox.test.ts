@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import type { SessionStatus } from "../src/protocol.ts";
 import { readings } from "../src/sensors.ts";
-import { crash, eventually, submit } from "./support.ts";
+import { crash, destroySession, eventually, status, submit } from "./support.ts";
 
 /**
  * The sandbox on a Cloudflare Container (local workerd + Docker by default; `ALCHEMY_TEST_DEV=0` deploys): `bash`
@@ -143,6 +143,41 @@ test(
     yield* submit(url, name, "bash:sleep 45; echo done");
     const current = yield* eventually(url, name, settled(1), { times: 180 });
     expect(current.results[0]?.text).toBe("done\n\n[exit code 0]");
+  }),
+  { timeout: 300_000 },
+);
+
+test(
+  "a command that kills its own runner ends the call at the next check",
+  Effect.gen(function* () {
+    const { url } = yield* stack;
+    const name = sessionName("killed");
+    yield* submit(url, name, "bash:echo before; kill -9 0");
+    const current = yield* eventually(url, name, settled(1));
+    expect(current.results[0]?.text).toBe("before\n\n[exit code -1]");
+  }),
+  { timeout: 300_000 },
+);
+
+test(
+  "destroying a Session ends its work and its container, and leaves nothing behind",
+  Effect.gen(function* () {
+    const { url } = yield* stack;
+    const name = sessionName("destroy");
+    yield* submit(url, name, "bash:echo kept > /workspace/kept; cat /workspace/kept");
+    yield* eventually(url, name, settled(1));
+    yield* submit(url, name, "bash:sleep 300");
+    yield* eventually(url, name, (current) =>
+      current.tasks.some((task) => task.kind === "core.tool" && task.state === "sleeping"),
+    );
+    yield* destroySession(url, name);
+    // The reset follows the answer.
+    yield* Effect.sleep("2 seconds");
+    expect(yield* status(url, name)).toMatchObject({ results: [], tasks: [], transcript: [] });
+    // The name starts over, in a new container.
+    yield* submit(url, name, "bash:ls /workspace/kept || pgrep -f 'sleep 300' || echo empty");
+    const current = yield* eventually(url, name, settled(1));
+    expect(current.results[0]?.text).toContain("empty");
   }),
   { timeout: 300_000 },
 );

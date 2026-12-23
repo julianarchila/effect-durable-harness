@@ -129,7 +129,8 @@ test(
     yield* submit(url, name, python(ERRORS));
     const current = yield* eventually(url, name, settled(1));
     expect(current.results[0]?.text).toBe(
-      "failed: No page 1 of sensor nope\nrefused: No tool bash for this process\n\n[exit code 0]",
+      "failed: No page 1 of sensor nope\nrefused: No tool bash for this process\n" +
+        "The tools are: list_sensors, get_sensor_readings, save_report\n\n[exit code 0]",
     );
   }),
   { timeout: 300_000 },

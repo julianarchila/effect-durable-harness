@@ -21,6 +21,7 @@ import { Base64Url } from "effect/encoding";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type { NestedToolExecutionResult } from "@effect-durable-harness/core/AgentTool";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
@@ -107,7 +108,7 @@ export class BridgeUnauthorized extends Schema.TaggedError<BridgeUnauthorized>()
   { httpApiStatus: 401 },
 ) {}
 
-/** The message does not fit its key, or the call refused it. */
+/** The message does not fit its key, the call refused it, or the tool rejected its arguments. */
 export class BridgeInvalid extends Schema.TaggedError<BridgeInvalid>()(
   "BridgeInvalid",
   { message: Schema.String },
@@ -212,7 +213,11 @@ export const serve = Effect.fn("Bridge.serve")(function* (
   if (result.value.diagnostics.some((diagnostic) => diagnostic.code === "caller_ended")) {
     return yield* ended;
   }
-  return yield* new BridgeToolFailed({ message: errorText(result.value) });
+  const reason = errorText(result.value);
+  if (result.value.diagnostics.some((diagnostic) => diagnostic.code === "invalid_arguments")) {
+    return yield* new BridgeInvalid({ message: reason });
+  }
+  return yield* new BridgeToolFailed({ message: reason });
 });
 
 const ended = Effect.suspend(() =>
@@ -223,5 +228,8 @@ const errorText = (result: NestedToolExecutionResult): string => {
   const messages = result.diagnostics
     .map((diagnostic) => diagnostic.message)
     .filter((m) => m !== "");
-  return messages.length > 0 ? messages.join("\n") : "The tool failed";
+  if (messages.length > 0) return messages.join("\n");
+  // A tool without a `structuredOutput` schema: its value is its text, on an error too.
+  const value = result.structuredOutput;
+  return Predicate.isString(value) && value !== "" ? value : "The tool failed";
 };

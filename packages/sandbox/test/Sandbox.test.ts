@@ -81,6 +81,15 @@ const Approve = AgentTool.make("approve", {
     }),
 });
 
+/** Fails with a text and no `structuredOutput` schema. */
+const Broken = AgentTool.make("broken", {
+  description: "Always fails.",
+  parameters: Schema.Struct({}),
+  callers: ["tools"],
+  execute: () =>
+    Effect.succeed({ output: [{ type: "text" as const, text: "No such sensor" }], isError: true }),
+});
+
 /** Registered, but not one of the program's tools. */
 const Hidden = AgentTool.make("hidden", {
   description: "Not for programs.",
@@ -89,7 +98,7 @@ const Hidden = AgentTool.make("hidden", {
   execute: () => Effect.sync(() => (count("hidden"), AgentTool.text("secret"))),
 });
 
-/** Programs by the code the model sends: what the sandbox runs for it. */
+/** Programs by name: what the sandbox runs for `program <name>`. */
 const programs = (gate: Deferred.Deferred<void>) =>
   ({
     sum: (process) =>
@@ -127,6 +136,15 @@ const programs = (gate: Deferred.Deferred<void>) =>
         Effect.flatMap((text) => process.print(text)),
         Effect.as(0),
       ),
+    mistakes: (process) =>
+      Effect.gen(function* () {
+        const calls = [
+          process.callTool("get_readings", { page: 1 }),
+          process.callTool("broken", {}),
+        ];
+        for (const call of calls) yield* process.print(`${(yield* Effect.flip(call)).message}\n`);
+        return 0;
+      }).pipe(Effect.orDie),
     hang: () => Effect.never,
     many: (process) =>
       Effect.gen(function* () {
@@ -148,7 +166,7 @@ const programs = (gate: Deferred.Deferred<void>) =>
       }).pipe(Effect.orDie),
   }) satisfies Record<string, Memory.Interpreter>;
 
-/** Runs a command: `bash` commands by their text, programs by the code file they name. */
+/** Runs a command: a shell line by its text, `program <name>` from `programs`. */
 const interpreter =
   (gate: Deferred.Deferred<void>): Memory.Interpreter =>
   (process) => {
@@ -160,11 +178,10 @@ const interpreter =
       const lines = Array.from({ length: 5_000 }, (_, index) => `line ${index}\n`);
       return Effect.as(process.print(lines.join("")), 7);
     }
-    const path = process.command.split(" ")[1] ?? "";
-    const code = Option.getOrElse(process.readFile(path), () => "");
-    const program = new Map<string, Memory.Interpreter>(Object.entries(programs(gate))).get(code);
+    const name = process.command.replace(/^program /u, "");
+    const program = new Map<string, Memory.Interpreter>(Object.entries(programs(gate))).get(name);
     return program === undefined
-      ? Effect.as(process.print(`no program ${code}\n`), 127)
+      ? Effect.as(process.print(`no program ${name}\n`), 127)
       : program(process);
   };
 
@@ -174,8 +191,7 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
     const gate = yield* Deferred.make<void>();
     const sandboxes = yield* Memory.make(interpreter(gate));
     const sandbox = Tools.extension({
-      tools: [GetReadings, SaveNote, Approve],
-      codeMode: true,
+      tools: [GetReadings, SaveNote, Approve, Broken],
       checkAfter: options.checkAfterMs ?? 60_000,
     });
     const hidden = Extension.make("hidden", { tools: [Hidden] });
@@ -183,12 +199,13 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
       bash: { tool: "bash", args: { command: "echo hello" } },
       fail: { tool: "bash", args: { command: "exit 3" } },
       long: { tool: "bash", args: { command: "long" } },
-      sum: { tool: "run_in_sandbox", args: { language: "python", code: "sum" } },
-      gated: { tool: "run_in_sandbox", args: { language: "python", code: "gated" } },
-      forbidden: { tool: "run_in_sandbox", args: { language: "python", code: "forbidden" } },
-      many: { tool: "run_in_sandbox", args: { language: "python", code: "many" } },
-      approval: { tool: "run_in_sandbox", args: { language: "python", code: "approval" } },
-      hang: { tool: "run_in_sandbox", args: { language: "python", code: "hang" } },
+      sum: { tool: "bash", args: { command: "program sum" } },
+      gated: { tool: "bash", args: { command: "program gated" } },
+      forbidden: { tool: "bash", args: { command: "program forbidden" } },
+      mistakes: { tool: "bash", args: { command: "program mistakes" } },
+      many: { tool: "bash", args: { command: "program many" } },
+      approval: { tool: "bash", args: { command: "program approval" } },
+      hang: { tool: "bash", args: { command: "program hang" } },
     });
     const store = yield* storage;
     const openHarness = Effect.gen(function* () {
@@ -254,6 +271,19 @@ describe("Sandbox", () => {
       const [result] = yield* toolResults(opened.root);
       assert.include(textOf(result), "refused: No tool hidden for this process");
       assert.isUndefined(runs["hidden"]);
+      yield* opened.close;
+    }),
+  );
+
+  it.live("tells a program which argument is wrong, and a failed tool's own text", () =>
+    Effect.gen(function* () {
+      const { openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      const submission = yield* opened.root.submit({ type: "input", content: "mistakes" });
+      yield* submission.await.pipe(Effect.timeout("5 seconds"));
+      const [result] = yield* toolResults(opened.root);
+      assert.include(textOf(result), "- sensor: Missing key");
+      assert.include(textOf(result), "No such sensor");
       yield* opened.close;
     }),
   );

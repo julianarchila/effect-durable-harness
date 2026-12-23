@@ -18,7 +18,6 @@ import { eventually, submit } from "../support.ts";
  */
 const apiKey = process.env["GOOGLE_GENERATIVE_AI_API_KEY"];
 process.env["SANDBOX_MODEL"] = "gemini";
-process.env["SANDBOX_BRIDGE_SECRET"] ??= "example-live-secret";
 const out = process.env["SANDBOX_LIVE_OUT"] ?? "/tmp/sandbox-live";
 const trials = Number(process.env["SANDBOX_LIVE_TRIALS"] ?? "3");
 const { default: Stack } = await import("../../alchemy.run.ts");

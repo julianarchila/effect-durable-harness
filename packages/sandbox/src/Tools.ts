@@ -36,7 +36,13 @@ export interface ProgramOptions {
   readonly catalog?: "description" | "discover" | undefined;
 }
 
-export interface BashOptions extends RunOptions, ProgramOptions {}
+export interface BashOptions extends RunOptions, ProgramOptions {
+  /**
+   * What the model should know of the machine, which only its image's author does: what is installed, whether it
+   * has internet, where files go. E.g. `Python 3.12 with pandas. No internet.`
+   */
+  readonly environment?: string | undefined;
+}
 
 const runOptions = (options: RunOptions) => ({
   checkAfterMs: Duration.toMillis(options.checkAfter ?? "60 seconds"),
@@ -44,8 +50,8 @@ const runOptions = (options: RunOptions) => ({
 });
 
 const BASH =
-  "Run a shell command in this conversation's sandbox, a Linux machine (Python 3) that keeps its files between " +
-  "calls. Long commands are fine: the call waits for the command however long it takes.";
+  "Run a shell command in this conversation's sandbox, a Linux machine. Its files stay between calls, but a machine " +
+  "left idle for long may be replaced by an empty one. The call waits for the command however long it takes.";
 
 const bridgeHelp = (tools: ProgramTools.ProgramTools, options: ProgramOptions) =>
   [
@@ -53,6 +59,7 @@ const bridgeHelp = (tools: ProgramTools.ProgramTools, options: ProgramOptions) =
     "Commands can call the harness's tools: use them for work on data, loops over many tool calls and files.",
     "Python: `from harness_tools import tools`, then call a tool as its signature says; it returns plain data (dicts, lists) or raises `ToolError`.",
     "Shell: `call-tool <name> '<json args>'` prints the value as JSON.",
+    "Each call takes a moment: make many of them at once, with a `ThreadPoolExecutor` of up to 16.",
     "Do a task in one program when you can: read the data, compute, and call the tools that act, in the same run, instead of copying results into a second command.",
     ...(options.catalog === "discover"
       ? ["Run `call-tool --list` to see the tools, their arguments and what they return."]
@@ -67,10 +74,9 @@ const installSdk = Effect.fnUntraced(function* (
   const sandbox = yield* acquire(call);
   yield* Effect.forEach(
     ProgramTools.sdkFiles(tools),
-    (file) => sandbox.writeFile(file.path, file.content),
-    { discard: true },
+    (file) => sandbox.writeFile(file.path, file.content, { executable: file.executable }),
+    { concurrency: "unbounded", discard: true },
   );
-  yield* sandbox.exec(`chmod +x ${ProgramTools.SDK_DIR}/call-tool`);
 });
 
 const SDK_ENV = {
@@ -82,9 +88,17 @@ const SDK_ENV = {
 export const bash = (options: BashOptions = {}) => {
   const tools = options.tools === undefined ? undefined : ProgramTools.tools(options.tools);
   const run = runOptions(options);
+  const about = options.environment === undefined ? BASH : `${BASH}\n${options.environment}`;
   return AgentTool.make("bash", {
-    description: tools === undefined ? BASH : BASH + bridgeHelp(tools, options),
-    parameters: Schema.Struct({ command: Schema.String, cwd: Schema.optional(Schema.String) }),
+    description: tools === undefined ? about : about + bridgeHelp(tools, options),
+    parameters: Schema.Struct({
+      command: Schema.String.annotate({ description: "A shell script: one line or several." }),
+      cwd: Schema.optional(
+        Schema.String.annotate({
+          description: "The directory to run in. Default: the sandbox's own.",
+        }),
+      ),
+    }),
     details: Run.RunDetails,
     replay: "safe",
     outputLimits: { retain: "tail", maxBytes: run.maxOutputBytes },

@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Scope from "effect/Scope";
 import * as Data from "effect/Data";
 import {
@@ -38,6 +39,7 @@ export class ToolCallFailed extends Data.TaggedError("ToolCallFailed")<{
 export interface ProcessContext {
   readonly command: string;
   readonly env: Readonly<Record<string, string>>;
+  /** A file of the sandbox, as text. */
   readonly readFile: (path: string) => Option.Option<string>;
   readonly print: (text: string) => Effect.Effect<void>;
   readonly callTool: (
@@ -58,7 +60,7 @@ interface RunState {
 }
 
 interface SandboxState {
-  readonly files: Map<string, string>;
+  readonly files: Map<string, Uint8Array>;
   readonly runs: Map<string, RunState>;
 }
 
@@ -127,7 +129,10 @@ export const make = (
         const context: ProcessContext = {
           command,
           env,
-          readFile: (path) => Option.fromUndefinedOr(state.files.get(path)),
+          readFile: (path) =>
+            Option.map(Option.fromUndefinedOr(state.files.get(path)), (bytes) =>
+              new TextDecoder().decode(bytes),
+            ),
           print: (text) => Effect.sync(() => void (run.output += text)),
           callTool: (tool, args) =>
             send(taskId, `c${++seq}`, token, { _tag: "Call", tool, args }).pipe(
@@ -153,7 +158,11 @@ export const make = (
       ref,
       exec: () => Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
       readFile: (path) => Effect.succeed(Option.fromUndefinedOr(state.files.get(path))),
-      writeFile: (path, content) => Effect.sync(() => void state.files.set(path, content)),
+      writeFile: (path, content) =>
+        Effect.sync(() => {
+          const bytes = Predicate.isString(content) ? new TextEncoder().encode(content) : content;
+          state.files.set(path, bytes);
+        }),
       spawn: (options) =>
         Effect.gen(function* () {
           if (state.runs.has(options.id)) return { _tag: "AlreadyStarted" } as const;

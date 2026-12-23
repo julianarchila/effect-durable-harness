@@ -51,12 +51,14 @@ export const run = Effect.fnUntraced(function* (call: AgentTool.Call, options: R
   if (Option.isNone(previous)) yield* start(call, sandbox, id, options);
 
   const exit = yield* call.readSignal(ExitSignal, EXIT_KEY);
-  if (Option.isSome(exit) && "value" in exit.value) return yield* finish(sandbox, id, options);
+  if (Option.isSome(exit) && "value" in exit.value) {
+    return yield* finish(sandbox, id, exit.value.value.exitCode, options);
+  }
 
   // Woken at `wakeAt`: the exit may never arrive (the runner gave up, or the sandbox lost the process).
   if (Option.isSome(previous)) {
     const status = yield* sandbox.status(id);
-    if (status._tag === "Exited") return yield* finish(sandbox, id, options);
+    if (status._tag === "Exited") return yield* finish(sandbox, id, status.exitCode, options);
     if (status._tag === "Missing") {
       return AgentTool.text(
         "The sandbox lost this process (it was reset or replaced); its output is gone.",
@@ -104,9 +106,12 @@ const start = Effect.fnUntraced(function* (
   });
 });
 
-const finish = Effect.fnUntraced(function* (sandbox: Handle, id: string, options: RunOptions) {
-  const status = yield* sandbox.status(id);
-  const exitCode = status._tag === "Exited" ? status.exitCode : -1;
+const finish = Effect.fnUntraced(function* (
+  sandbox: Handle,
+  id: string,
+  exitCode: number,
+  options: RunOptions,
+) {
   const output = yield* sandbox.output(id, options.maxOutputBytes);
   return {
     output: [{ type: "text" as const, text: `${output}\n[exit code ${exitCode}]` }],

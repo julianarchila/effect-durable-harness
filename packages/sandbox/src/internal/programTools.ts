@@ -50,10 +50,14 @@ export const SDK_DIR = "/tmp/harness/sdk";
 /** The client's files, with the signatures of `tools`: written before each run, idempotently. */
 export const sdkFiles = (
   tools: ProgramTools,
-): ReadonlyArray<{ readonly path: string; readonly content: string }> => [
+): ReadonlyArray<{
+  readonly path: string;
+  readonly content: string;
+  readonly executable?: boolean;
+}> => [
   { path: `${SDK_DIR}/signatures.json`, content: JSON.stringify(tools.signatures) },
   { path: `${SDK_DIR}/harness_tools.py`, content: PYTHON_CLIENT },
-  { path: `${SDK_DIR}/call-tool`, content: CALL_TOOL },
+  { path: `${SDK_DIR}/call-tool`, content: CALL_TOOL, executable: true },
 ];
 
 const CALL_TOOL = String.raw`#!/usr/bin/env python3

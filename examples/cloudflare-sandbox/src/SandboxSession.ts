@@ -7,7 +7,6 @@ import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
 import { SandboxError, destroyAll } from "@effect-durable-harness/sandbox/Sandbox";
 import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ExampleHarness, defaultAgent } from "./agent.ts";
@@ -43,12 +42,11 @@ export class SandboxSession extends Cloudflare.DurableObject<
 
 export const SandboxSessionLive = SandboxSession.make(
   Effect.gen(function* () {
-    // Isolate phase: bound here, so Alchemy attaches the container and the secret to the class and the Worker.
+    // Isolate phase: bound here, so Alchemy attaches the container to the class.
     const box = yield* Box;
-    const secret = yield* Config.Redacted("SANDBOX_BRIDGE_SECRET").pipe(Effect.orDie);
     const agent = yield* Host.agent(
       ExampleHarness.layer({ defaults: { agent: defaultAgent } }).pipe(
-        Layer.provideMerge(CloudflareSandbox.layer(box, { secret })),
+        Layer.provideMerge(CloudflareSandbox.layer(box)),
       ),
       { storage: { keepAliveMs: 5_000 } },
     );

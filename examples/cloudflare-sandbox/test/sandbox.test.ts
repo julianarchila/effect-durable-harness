@@ -12,7 +12,6 @@ import { crash, destroySession, eventually, status, submit } from "./support.ts"
  * commands in the Session's container, and Python programs whose tool calls reach the object through the
  * intercepted bridge.
  */
-process.env["SANDBOX_BRIDGE_SECRET"] ??= "example-test-secret";
 const { default: Stack } = await import("../alchemy.run.ts");
 
 const { test, beforeAll, afterAll, deploy, destroy } = Test.make({

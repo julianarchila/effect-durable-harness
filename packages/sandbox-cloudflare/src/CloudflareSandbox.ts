@@ -25,20 +25,27 @@ import {
   type SandboxRef,
 } from "@effect-durable-harness/sandbox/Sandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { ContainerClient } from "@alchemy.run/cloudflare/Containers";
+import type { ContainerClient, ContainerExecOptions } from "@alchemy.run/cloudflare/Containers";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { Base64Url } from "effect/encoding";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
+import * as Etag from "effect/http/Etag";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type * as Redacted from "effect/Redacted";
+import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 export interface CloudflareSandboxOptions {
-  /** Signs the bridge tokens: the Worker's secret, read in the object's isolate phase so Alchemy binds it. */
-  readonly secret: Redacted.Redacted<string>;
   /** The host the container's bridge requests go to; intercepted. Default `harness.internal`. */
   readonly bridgeHost?: string | undefined;
   /**
@@ -98,31 +105,89 @@ export const forward =
       });
     });
 
+// Workers have no file system: the bridge never serves files, and advertises no compression.
+const HttpPlatformStub = Layer.succeed(HttpPlatform.HttpPlatform, {
+  platform: "web",
+  compression: {
+    algorithms: new Set<HttpPlatform.CompressionAlgorithm>(),
+    compressResponse: (response) => Effect.succeed(response),
+  },
+  fileResponse: () => Effect.die("HttpPlatform.fileResponse not supported"),
+  fileWebResponse: () => Effect.die("HttpPlatform.fileWebResponse not supported"),
+});
+
+class BridgeApi extends HttpApi.make("sandboxBridge").add(BridgeRoutes) {}
+
+/**
+ * The containers' requests for a Worker that routes by hand: `isBridgeRequest` tells them apart, and this answers
+ * them. A Worker with an `HttpApi` adds `BridgeRoutes` to it instead, with `forward`.
+ */
+export const serve = <Id, E>(
+  objects: BridgeObjects<Id, E>,
+  options: { readonly bridgeHost?: string } = {},
+) => {
+  const handle = forward(objects, options);
+  return HttpApiBuilder.layer(BridgeApi).pipe(
+    Layer.provide(
+      HttpApiBuilder.group(BridgeApi, "sandboxBridge", (handlers) =>
+        // A failure of the object itself is not the bridge's answer: a 500, which the process retries.
+        handlers.handle("call", (request) =>
+          Effect.catchIf(
+            handle(request),
+            (error): error is Exclude<typeof error, Bridge.BridgeError> => !isBridgeError(error),
+            Effect.die,
+          ),
+        ),
+      ),
+    ),
+    Layer.provide([Etag.layer, HttpPlatformStub, Path.layer]),
+    HttpRouter.toHttpEffect,
+  );
+};
+
+const isBridgeError = Schema.is(Schema.Union(Bridge.errors));
+
+/** Whether a request comes from a container, for `serve`. */
+export const isBridgeRequest = (
+  request: HttpServerRequest,
+  options: { readonly bridgeHost?: string } = {},
+): boolean => request.headers["host"] === (options.bridgeHost ?? DEFAULT_HOST);
+
 const RUNS = "/tmp/harness/runs";
 
-/** Claims the run id, then starts the runner detached. Arguments: id, command (base64), cwd, runner (base64). */
+/**
+ * Stores the command (stdin), claims the run id, then starts the runner detached. Arguments: id, cwd, runner. The
+ * command is stored before the claim, so a caller cut off while sending it leaves the id free for its rerun.
+ */
 const SPAWN = `set -u
-mkdir -p ${RUNS}
 d=${RUNS}/$1
-mkdir "$d" 2>/dev/null || { echo exists; exit 0; }
-printf %s "$2" | base64 -d > "$d/cmd"
-printf %s "$4" | base64 -d > "$d/run.sh"
-HARNESS_RUN_DIR="$d" HARNESS_CWD="$3" setsid sh "$d/run.sh" > /dev/null 2>&1 < /dev/null &
+[ -d "$d" ] && { cat > /dev/null; echo exists; exit 0; }
+mkdir -p ${RUNS}
+t=$(mktemp -d ${RUNS}/.new.XXXXXX)
+cat > "$t/cmd"
+printf %s "$3" > "$t/run.sh"
+mkdir "$d" 2>/dev/null || { rm -rf "$t"; echo exists; exit 0; }
+mv "$t/cmd" "$t/run.sh" "$d" && rmdir "$t"
+HARNESS_RUN_DIR="$d" HARNESS_CWD="$2" setsid sh "$d/run.sh" > /dev/null 2>&1 < /dev/null &
 echo $! > "$d/pid"
 echo started`;
 
 /**
- * Runs the command, records its exit code, and reports the exit to the bridge. Python loads what the report needs
+ * Runs the command with bash, or `sh` in an image without it, records its exit code, and reports the exit to the bridge. Python loads what the report needs
  * while the command runs: on Cloudflare its first start after some 15 s took about 10 s, which delayed every exit.
  */
-const RUNNER = `cd "$HARNESS_CWD" 2>/dev/null || cd /workspace
-python3 - <<'PY'
-import os, subprocess
+const RUNNER = `python3 - <<'PY'
+import os, shutil, subprocess
 d = os.environ["HARNESS_RUN_DIR"]
+cwd = os.environ["HARNESS_CWD"]
+command = None
 with open(d + "/out", "wb") as out:
-    command = subprocess.Popen(["sh", d + "/cmd"], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+    if os.path.isdir(cwd):
+        command = subprocess.Popen([shutil.which("bash") or "sh", d + "/cmd"], cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+    else:
+        out.write(f"The directory {cwd} does not exist\\n".encode())
 import json, time, urllib.error, urllib.request
-code = command.wait()
+code = 1 if command is None else command.wait()
 # Killed by a signal: the shell's convention.
 if code < 0:
     code = 128 - code
@@ -157,17 +222,13 @@ echo "exited -1"`;
 const KILL = `d=${RUNS}/$1
 [ -f "$d/exit" ] && exit 0
 pid=$(cat "$d/pid" 2>/dev/null) || exit 0
-kill -TERM -- "-$pid" 2>/dev/null
+kill -TERM -- "-$pid" 2>/dev/null || exit 0
+# One that ignores the signal is killed; detached, so the caller does not wait for it.
+setsid sh -c 'sleep 5; kill -KILL -- "-$1"' sh "$pid" > /dev/null 2>&1 < /dev/null &
 exit 0`;
 
-const WRITE = `mkdir -p "$(dirname "$1")" && printf %s "$2" | base64 -d > "$1"`;
-
-const base64 = (text: string) => {
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-};
+/** Writes stdin to a new file beside `$1`, then moves it there. `$2` is its mode. */
+const WRITE = `mkdir -p "$(dirname "$1")" && t=$(mktemp "$1.XXXXXX") && cat > "$t" && chmod "$2" "$t" && mv "$t" "$1"`;
 
 const decode = (bytes: ArrayBuffer) => new TextDecoder().decode(bytes);
 
@@ -176,15 +237,37 @@ const failed = (message: string) => (cause: unknown) =>
   new SandboxError({ message: `${message}: ${String(cause)}`, cause });
 
 /**
- * The provider over `container`, the object's `yield* Box` from its isolate phase, and the bridge's secret. Built
- * per instance: it needs the object's state for its id and its Worker's entrypoint. Merge it into the agent's
- * layer (`Layer.provideMerge`) so the object's `bridge` method finds both in `host.context`.
+ * The provider over `container`, the object's `yield* Box` from its isolate phase. Built per instance: it needs the
+ * object's state for its id, its bridge secret and its Worker's entrypoint. Merge it into the agent's layer
+ * (`Layer.provideMerge`) so the object's `bridge` method finds both services in `host.context`.
  */
 export const layer = (
   container: ContainerClient,
-  options: CloudflareSandboxOptions,
+  options: CloudflareSandboxOptions = {},
 ): Layer.Layer<SandboxProvider | Bridge.BridgeSecret, never, Cloudflare.DurableObjectState> =>
-  Layer.merge(provider(container, options), Bridge.layerSecret(options.secret));
+  Layer.merge(provider(container, options), secret);
+
+const randomSecret = () => Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)));
+const SECRET_KEY = "harness.sandbox.secret";
+
+/**
+ * The bridge's secret: the object that signs a token is the one that checks it, so it makes its own once and keeps
+ * it. Synced before it signs anything: a reset that dropped it would refuse the processes already started.
+ */
+const secret = Layer.unwrap(
+  Effect.gen(function* () {
+    const { storage } = (yield* Cloudflare.DurableObjectState).raw;
+    const value = yield* Effect.promise(async () => {
+      const stored = await storage.get<string>(SECRET_KEY);
+      if (stored !== undefined) return stored;
+      const made = randomSecret();
+      await storage.put(SECRET_KEY, made);
+      await storage.sync();
+      return made;
+    });
+    return Bridge.layerSecret(Redacted.make(value));
+  }),
+);
 
 const provider = (container: ContainerClient, options: CloudflareSandboxOptions) =>
   Layer.effect(
@@ -206,39 +289,67 @@ const provider = (container: ContainerClient, options: CloudflareSandboxOptions)
         }),
       ).pipe(Effect.mapError(failed("Cannot start the sandbox")));
 
-      const run = (argv: Array<string>, cwd?: string | undefined) =>
-        Host.withRuntimeContext(
+      const run = (
+        argv: Array<string>,
+        options: {
+          readonly cwd?: string | undefined;
+          /** An argument holds about 100 KB at most, so data goes here. */
+          readonly stdin?: string | Uint8Array | undefined;
+        } = {},
+      ) => {
+        const native: ContainerExecOptions = {};
+        if (options.cwd !== undefined) native.cwd = options.cwd;
+        const input = options.stdin;
+        if (input !== undefined) native.stdin = "pipe";
+        return Host.withRuntimeContext(
           Effect.scoped(
-            Effect.flatMap(container.exec(argv, cwd === undefined ? {} : { cwd }), (child) =>
-              child.output(),
-            ),
+            Effect.gen(function* () {
+              const child = yield* container.exec(argv, native);
+              if (input === undefined || child.stdin === undefined) return yield* child.output();
+              const bytes = Predicate.isString(input) ? new TextEncoder().encode(input) : input;
+              // A write that fails fails the command: what it read is not the whole input.
+              const [, output] = yield* Effect.all(
+                [Stream.run(Stream.succeed(bytes), child.stdin), child.output()],
+                { concurrency: "unbounded" },
+              );
+              return output;
+            }),
           ),
-        ).pipe(
-          Effect.map((output) => ({
+        ).pipe(Effect.mapError(failed("Sandbox command failed")));
+      };
+
+      const script = (
+        body: string,
+        args: ReadonlyArray<string>,
+        stdin?: string | Uint8Array | undefined,
+      ) =>
+        Effect.map(run(["sh", "-c", body, "sh", ...args], { stdin }), (output) => ({
+          exitCode: output.exitCode,
+          stdout: decode(output.stdout),
+          stderr: decode(output.stderr),
+        }));
+
+      const handle: Handle = {
+        ref,
+        exec: (command, execOptions) =>
+          Effect.map(run(["sh", "-c", command], { cwd: execOptions?.cwd }), (output) => ({
             exitCode: output.exitCode,
             stdout: decode(output.stdout),
             stderr: decode(output.stderr),
           })),
-          Effect.mapError(failed("Sandbox command failed")),
-        );
-
-      const script = (body: string, ...args: Array<string>) =>
-        run(["sh", "-c", body, "sh", ...args]);
-
-      const handle: Handle = {
-        ref,
-        exec: (command, execOptions) => run(["sh", "-c", command], execOptions?.cwd),
         readFile: (path) =>
-          Effect.map(run(["cat", path]), (result) =>
-            result.exitCode === 0 ? Option.some(result.stdout) : Option.none(),
+          Effect.map(run(["cat", path]), (output) =>
+            output.exitCode === 0 ? Option.some(new Uint8Array(output.stdout)) : Option.none(),
           ),
-        writeFile: (path, content) =>
-          Effect.flatMap(script(WRITE, path, base64(content)), (result) =>
-            result.exitCode === 0
-              ? Effect.void
-              : Effect.fail(
-                  new SandboxError({ message: `Cannot write ${path}: ${result.stderr}` }),
-                ),
+        writeFile: (path, content, writeOptions) =>
+          Effect.flatMap(
+            script(WRITE, [path, writeOptions?.executable === true ? "755" : "644"], content),
+            (result) =>
+              result.exitCode === 0
+                ? Effect.void
+                : Effect.fail(
+                    new SandboxError({ message: `Cannot write ${path}: ${result.stderr}` }),
+                  ),
           ),
         spawn: (spawn) =>
           Effect.gen(function* () {
@@ -249,10 +360,8 @@ const provider = (container: ContainerClient, options: CloudflareSandboxOptions)
               .join("\n");
             const result = yield* script(
               SPAWN,
-              spawn.id,
-              base64(spawn.command),
-              spawn.cwd ?? "/workspace",
-              base64(`${exports}\n${RUNNER}`),
+              [spawn.id, spawn.cwd ?? "/workspace", `${exports}\n${RUNNER}`],
+              spawn.command,
             );
             if (result.exitCode !== 0) {
               return yield* new SandboxError({
@@ -264,18 +373,17 @@ const provider = (container: ContainerClient, options: CloudflareSandboxOptions)
               : ({ _tag: "Started" } as const);
           }),
         status: (id) =>
-          Effect.map(script(STATUS, id), (result): ProcessStatus => {
+          Effect.map(script(STATUS, [id]), (result): ProcessStatus => {
             const [word, code] = result.stdout.trim().split(" ");
             if (word === "running") return { _tag: "Running" };
             if (word === "exited") return { _tag: "Exited", exitCode: Number(code) };
             return { _tag: "Missing" };
           }),
         output: (id, maxBytes) =>
-          Effect.map(
-            run(["tail", "-c", String(maxBytes), `${RUNS}/${id}/out`]),
-            (result) => result.stdout,
+          Effect.map(run(["tail", "-c", String(maxBytes), `${RUNS}/${id}/out`]), (output) =>
+            decode(output.stdout),
           ),
-        kill: (id) => Effect.asVoid(script(KILL, id)),
+        kill: (id) => Effect.asVoid(script(KILL, [id])),
       };
 
       return SandboxProvider.of({

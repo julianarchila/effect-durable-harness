@@ -1,6 +1,7 @@
 // The browser client's outbox, watches and resync, against a fake socket: what it sends, and what it does
 // with what the object answers. The workerd suite covers the object's side.
 import { afterEach, assert, beforeEach, describe, it, vi } from "@effect/vitest";
+import { FileId, type FileRef } from "@effect-durable-harness/core/Message";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -99,6 +100,13 @@ afterEach(() => {
 
 const entry = (id: number) => ({ id, conversationId: 1, kind: "app.note", data: { id } });
 
+const file = (id: string): FileRef => ({
+  id: FileId.make(id),
+  name: `${id}.txt`,
+  mediaType: "text/plain",
+  size: 1,
+});
+
 describe("SessionClient", () => {
   it("connects over ws with the params, and sends a command made before the socket opened once it opens", () => {
     const { client, current } = harness();
@@ -118,6 +126,37 @@ describe("SessionClient", () => {
       submissionId: 5,
     });
     assert.deepStrictEqual(Effect.runSync(Fiber.await(fiber)), Exit.succeed(5));
+    client.close();
+  });
+
+  it("sends the files a prompt names, and no field for none", () => {
+    const { client, current } = harness();
+    current().open();
+    const [one, two, three] = [file("file_1"), file("file_2"), file("file_3")];
+    Effect.runFork(client.submit(1, "look", { files: [one, two] }));
+    Effect.runFork(client.submit(1, "", { files: [three], whenBusy: "steer" }));
+    Effect.runFork(client.submit(1, "plain", { files: [] }));
+    assert.deepStrictEqual(
+      current().sent.map((command) => Object.assign({}, command, { requestId: "" })),
+      [
+        {
+          type: "submit",
+          requestId: "",
+          conversationId: 1,
+          content: "look",
+          files: [one.id, two.id],
+        },
+        {
+          type: "submit",
+          requestId: "",
+          conversationId: 1,
+          content: "",
+          files: [three.id],
+          whenBusy: "steer",
+        },
+        { type: "submit", requestId: "", conversationId: 1, content: "plain" },
+      ],
+    );
     client.close();
   });
 
@@ -220,10 +259,16 @@ describe("SessionClient", () => {
     current().open();
     const conversation = client.conversation(1);
     const unsubscribe = conversation.subscribe(() => {});
-    const fiber = Effect.runFork(client.submit(1, "hello"));
+    const notes: FileRef = {
+      id: FileId.make("file_1"),
+      name: "notes.txt",
+      mediaType: "text/plain",
+      size: 1,
+    };
+    const fiber = Effect.runFork(client.submit(1, "hello", { files: [notes] }));
     assert.deepStrictEqual(
-      conversation.get().sending.map((sending) => sending.content),
-      ["hello"],
+      conversation.get().sending.map((sending) => [sending.content, sending.files]),
+      [["hello", [notes]]],
     );
     current().receive({
       type: "result",
@@ -235,6 +280,27 @@ describe("SessionClient", () => {
     const exit = Effect.runSync(Fiber.await(fiber));
     assert.isTrue(Exit.isFailure(exit));
     assert.strictEqual(client.state.get().error?.code, "busy");
+    unsubscribe();
+    client.close();
+  });
+
+  it("fails a command the protocol does not take, and sends the ones after it", () => {
+    const { client, current } = harness();
+    current().open();
+    const conversation = client.conversation(1);
+    const unsubscribe = conversation.subscribe(() => {});
+    const twice = Effect.runSync(
+      Effect.flip(client.submit(1, "look", { files: [file("file_1"), file("file_1")] })),
+    );
+    assert.strictEqual(twice.code, "invalid");
+    assert.deepStrictEqual(conversation.get().sending, []);
+    assert.deepStrictEqual(
+      current().sent.filter((command) => command.type === "submit"),
+      [],
+    );
+    Effect.runFork(client.submit(1, "after"));
+    assert.strictEqual(conversation.get().sending.length, 1);
+    assert.strictEqual(current().sent.filter((command) => command.type === "submit").length, 1);
     unsubscribe();
     client.close();
   });

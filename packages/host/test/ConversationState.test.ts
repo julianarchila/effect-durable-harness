@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as ConversationTranscript from "@effect-durable-harness/core/ConversationTranscript";
 import { ConversationId, EntryId } from "@effect-durable-harness/core/Ids";
-import { emptyUsage, type Message } from "@effect-durable-harness/core/Message";
+import { emptyUsage, FileId, type Message } from "@effect-durable-harness/core/Message";
 import type { EntryRecord } from "@effect-durable-harness/core/Records";
 import type { ConversationView } from "@effect-durable-harness/core/View";
 import * as Effect from "effect/Effect";
@@ -124,8 +124,8 @@ describe("ConversationState.make", () => {
       { callId: "call-2", name: "roll", status: "running", output: "Rolling…", details: undefined },
     ]);
     assert.deepStrictEqual(state.queued, [
-      { id: 8, text: "faster", steer: true },
-      { id: 9, text: "then this", steer: false },
+      { id: 8, text: "faster", files: [], steer: true },
+      { id: 9, text: "then this", files: [], steer: false },
     ]);
     assert.strictEqual(state.model, "google/gemini");
     assert.deepStrictEqual(state.toolNames, ["roll"]);
@@ -165,5 +165,62 @@ describe("ConversationState.make", () => {
       state.entries.map((shown) => shown.id),
       [3, 4, 5, 9],
     );
+  });
+
+  it("reads the files of a user's message, of a tool's result and of a queued input", () => {
+    const photo = { id: FileId.make("file_1"), name: "photo.png", mediaType: "image/png", size: 3 };
+    const chart = { ...photo, id: FileId.make("file_2"), name: "chart.png" };
+    const state = ConversationState.make(
+      transcriptOf({
+        conversation: { id: conversationId },
+        entries: [
+          entry(1, "core.user", {
+            role: "user",
+            content: [
+              { type: "text", text: "look" },
+              { type: "file", file: photo },
+            ],
+            timestamp: 10,
+          }),
+          entry(2, "core.toolResult", {
+            role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "draw",
+            content: [
+              { type: "text", text: "drawn" },
+              { type: "file", file: chart },
+            ],
+            isError: false,
+            timestamp: 20,
+          }),
+          entry(3, "core.user", { role: "user", content: "thanks", timestamp: 30 }),
+        ],
+        docs: {
+          "core.inbox": {
+            items: [
+              {
+                id: 8,
+                mode: "followUp",
+                content: [
+                  { type: "text", text: "and this" },
+                  { type: "file", file: chart },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+    );
+    assert.deepStrictEqual(
+      state.entries.map((shown) => [shown.text, shown.files]),
+      [
+        ["look", [photo]],
+        ["drawn", [chart]],
+        ["thanks", []],
+      ],
+    );
+    assert.deepStrictEqual(state.queued, [
+      { id: 8, text: "and this", files: [chart], steer: false },
+    ]);
   });
 });

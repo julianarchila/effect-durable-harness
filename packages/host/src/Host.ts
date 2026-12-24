@@ -26,6 +26,7 @@ import {
 import { EntryNotVisible } from "@effect-durable-harness/core/ContextView";
 import { Harness, type HarnessError } from "@effect-durable-harness/core/Harness";
 import { ConversationId, ROOT_CONVERSATION_ID } from "@effect-durable-harness/core/Ids";
+import type { FileId, FileRef } from "@effect-durable-harness/core/Message";
 import { IdleTimers } from "@effect-durable-harness/core/IdleTimers";
 import { Session } from "@effect-durable-harness/core/Session";
 import {
@@ -46,6 +47,7 @@ import { TaskError } from "@effect-durable-harness/core/TaskError";
 import { RuntimeContext } from "alchemy";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FiberHandle from "effect/FiberHandle";
@@ -65,6 +67,7 @@ import * as AlarmStore from "./internal/alarmStore.ts";
 import * as AlarmGuard from "./internal/alarmGuard.ts";
 import { ConversationNotFound, RequestConflict } from "./internal/errors.ts";
 import { REFUSED_CLOSE_CODE } from "./SessionProtocol.ts";
+import * as PromptFiles from "./internal/promptFiles.ts";
 import * as SocketModule from "./internal/socket.ts";
 import * as ObjectTelemetry from "./internal/telemetry.ts";
 import * as EventTracer from "./internal/tracer.ts";
@@ -334,7 +337,7 @@ export const layer: Layer.Layer<Host, never, Harness | Alarm | Engine> = Layer.e
  * @category models
  * @since 0.0.0
  */
-export type SessionSocket<C, R = never> = SocketModule.SocketConfig<C, R>;
+export type SessionSocket<C, R = never, RF = never> = SocketModule.SocketConfig<C, R, RF>;
 
 /**
  * One open connection of the session socket.
@@ -429,7 +432,7 @@ export type AgentError = InstanceType<(typeof errors)[number]>;
  * @category models
  * @since 0.0.0
  */
-export interface SocketOptions<C, P, E, R> {
+export interface SocketOptions<C, P, E, R, RF = never, EF = never> {
   /**
    * The connection state, kept in the socket's attachment and restored after hibernation. The attachment, with the
    * watched conversations (at most `MAX_WATCHED_CONVERSATIONS`) and presence (at most `MAX_PRESENCE_CHARACTERS` each),
@@ -450,11 +453,35 @@ export interface SocketOptions<C, P, E, R> {
   readonly peer?: ((connection: C) => Schema.Json) | undefined;
   /** Rewrites a prompt before it is submitted, for example to attribute it to the connection's user. */
   readonly input?: ((connection: C, content: string) => string) | undefined;
+  /**
+   * The files of a prompt: answers the reference of each ID a `submit` names, in their order, read from where the
+   * application keeps the Session's files. A client's word for a file is not taken: the prompt holds what this
+   * answers. With `@effect-durable-harness/files`, `files: (_connection, ids) => FileStore.resolve(ids)`.
+   *
+   * It runs in the object, with the agent's services (`InstanceServices`, so a `FileStore` the agent's Layer
+   * outputs). `None`, or references that are not the IDs' in their order, refuse the prompt (`invalid`), and so
+   * does a `submit` that names files when this is absent. A failure, or no answer in `FILES_TIMEOUT`, is logged
+   * and fails the command (`failed`): the client may send it again.
+   */
+  readonly files?:
+    | ((
+        connection: C,
+        ids: ReadonlyArray<FileId>,
+      ) => Effect.Effect<Option.Option<ReadonlyArray<FileRef>>, EF, RF>)
+    | undefined;
   /** Ephemeral per-connection presence, broadcast to the other watchers of a conversation. Off when absent. */
   readonly presence?: Schema.Codec<P, Schema.Json> | undefined;
   /** Whether the socket accepts commands that write; default `true`. `false` makes a socket that only reads. */
   readonly commands?: boolean | undefined;
 }
+
+/**
+ * How long a socket waits for the references of a prompt's files.
+ *
+ * @category constants
+ * @since 0.5.0
+ */
+export const FILES_TIMEOUT: Duration.Input = "10 seconds";
 
 const NoConnection = Schema.Struct({});
 
@@ -468,17 +495,18 @@ const NoConnection = Schema.Struct({});
  * @since 0.0.0
  */
 export function socket(): SessionSocket<typeof NoConnection.Type>;
-export function socket<C, P = never, E = never, R = never>(
-  options: SocketOptions<C, P, E, R>,
-): SessionSocket<C, R>;
-export function socket<C, P, E, R>(
-  options?: SocketOptions<C, P, E, R>,
-): SessionSocket<C, R> | SessionSocket<typeof NoConnection.Type> {
+export function socket<C, P = never, E = never, R = never, RF = never, EF = never>(
+  options: SocketOptions<C, P, E, R, RF, EF>,
+): SessionSocket<C, R, RF>;
+export function socket<C, P, E, R, RF, EF>(
+  options?: SocketOptions<C, P, E, R, RF, EF>,
+): SessionSocket<C, R, RF> | SessionSocket<typeof NoConnection.Type> {
   if (options === undefined) {
     return {
       connection: NoConnection,
       accept: () => Effect.succeedSome({}),
       input: (_connection: typeof NoConnection.Type, content: string) => content,
+      files: undefined,
       peer: (connection) => connection,
       presence: undefined,
       commands: true,
@@ -486,6 +514,7 @@ export function socket<C, P, E, R>(
   }
   const presence = options.presence;
   const peer = options.peer;
+  const files = options.files;
   const decodeConnection = Schema.decodeUnknownOption(options.connection);
   return {
     connection: options.connection,
@@ -498,6 +527,17 @@ export function socket<C, P, E, R>(
         ),
       ),
     input: options.input ?? ((_connection: C, content: string) => content),
+    files:
+      files === undefined
+        ? undefined
+        : (connection: C, ids: ReadonlyArray<FileId>) =>
+            files(connection, ids).pipe(
+              Effect.timeout(FILES_TIMEOUT),
+              Effect.tapError((error) =>
+                Effect.logWarning("durable host: a prompt's files could not be read", error),
+              ),
+              Effect.mapError(() => new PromptFiles.FilesUnavailable()),
+            ),
     // A state that no longer decodes shows as `null` rather than unprojected.
     peer:
       peer === undefined
@@ -524,11 +564,11 @@ export function socket<C, P, E, R>(
  * @category models
  * @since 0.0.0
  */
-export interface AgentOptions<C, RS> {
+export interface AgentOptions<C, RS, RF = never> {
   /** The tables' prefix and the alarm's keep-alive. */
   readonly storage?: StorageOptions | undefined;
   /** The session socket; without it, `fetch` serves the read-only view of one conversation (`?conversation=<id>`). */
-  readonly socket?: SessionSocket<C, RS> | undefined;
+  readonly socket?: SessionSocket<C, RS, RF> | undefined;
   /**
    * The object's telemetry: a Layer built once per instance, whose `Tracer` traces every span of the object (its
    * handlers', its runs', its tools') and whose loggers log what the object's fibers log. The host flushes its
@@ -650,13 +690,15 @@ export interface HostedAgent<ROut, C, State, Socket> {
  */
 export const bindAgent =
   <State, Socket>(adapter: EngineAdapter<State | RuntimeContext, Socket>) =>
-  <ROut, E, RIn, C = Schema.Json, RS = never>(
+  <ROut, E, RIn, C = Schema.Json, RS = never, RF = never>(
     agentLayer: Layer.Layer<Harness | Session | ROut, E, RIn>,
-    options: AgentOptions<C, RS> = {},
+    options: AgentOptions<C, RS, RF> = {},
   ): Effect.Effect<
     HostedAgent<ROut, C, State | RuntimeContext, Socket>,
     never,
-    Exclude<RIn, AgentStorage | Alarm | Engine | State | RuntimeContext> | RS
+    | Exclude<RIn, AgentStorage | Alarm | Engine | State | RuntimeContext>
+    | RS
+    | Exclude<RF, InstanceServices<ROut> | State | RuntimeContext>
   > =>
     // SAFETY: the signature states the composition's types: `storage` provides `AgentStorage` (and the wake and the
     // alarm), `agentLayer` provides `Harness` and `Session`, the instance provides the engine's state and
@@ -703,6 +745,7 @@ export const bindAgent =
               const harness = Context.get(built, Harness);
               const session = Context.get(built, Session);
               const config = options.socket;
+              const resolveFiles = config?.files;
               const socket =
                 config === undefined
                   ? undefined
@@ -720,6 +763,18 @@ export const bindAgent =
                               Context.merge(captured, call) as Context.Context<RS>,
                             ),
                           ),
+                        files:
+                          resolveFiles === undefined
+                            ? undefined
+                            : (connection, ids) =>
+                                Effect.contextWith((call: Context.Context<never>) =>
+                                  Effect.provideContext(
+                                    resolveFiles(connection, ids),
+                                    // SAFETY: `built` holds the agent's services and the init context, which
+                                    // provide `RF`: `agent` lists what is left of it in its requirements.
+                                    Context.merge(built, call) as Context.Context<RF>,
+                                  ),
+                                ),
                       },
                       harness,
                       session,

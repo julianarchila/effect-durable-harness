@@ -1,6 +1,6 @@
 {
   "name": "@effect-durable-harness/files",
-  "version": "0.0.0",
+  "version": "0.5.0",
   "description": "Files for @effect-durable-harness/core: a store for a Session's files, the files a model reads in a request, and the tools that read and deliver them.",
   "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
   "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",

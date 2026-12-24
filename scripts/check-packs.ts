@@ -76,8 +76,11 @@ import * as Cloudflare from "@effect-durable-harness/cloudflare";
 import * as OpencodeModels from "@effect-durable-harness/opencode/OpencodeModels";
 import * as SandboxTools from "@effect-durable-harness/sandbox/SandboxTools";
 import * as CloudflareSandbox from "@effect-durable-harness/cloudflare/CloudflareSandbox";
+import * as Files from "@effect-durable-harness/files/Files";
+import * as FileHttp from "@effect-durable-harness/files/FileHttp";
+import * as R2FileStore from "@effect-durable-harness/cloudflare/R2FileStore";
 
-export const modules = [Delta, Core, Agent, Host, HostReact, Cloudflare, OpencodeModels, SandboxTools, CloudflareSandbox];
+export const modules = [Delta, Core, Agent, Host, HostReact, Cloudflare, OpencodeModels, SandboxTools, CloudflareSandbox, Files, FileHttp, R2FileStore];
 `,
   );
   await Bun.write(
@@ -90,6 +93,11 @@ export const modules = [Delta, Core, Agent, Host, HostReact, Cloudflare, Opencod
   "@effect-durable-harness/opencode/OpencodeModels",
   "@effect-durable-harness/sandbox/SandboxTools",
   "@effect-durable-harness/sandbox/testing/MemorySandbox",
+  "@effect-durable-harness/files/Files",
+  "@effect-durable-harness/files/FileStore",
+  "@effect-durable-harness/files/FileHttp",
+  "@effect-durable-harness/files/FileClient",
+  "@effect-durable-harness/files/testing/FileStoreConformance",
 ];
 for (const entry of entries) {
   const module = await import(entry);

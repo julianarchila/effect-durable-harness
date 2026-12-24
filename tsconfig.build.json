@@ -21,6 +21,9 @@
     },
     {
       "path": "packages/sandbox/tsconfig.build.json"
+    },
+    {
+      "path": "packages/files/tsconfig.build.json"
     }
   ]
 }

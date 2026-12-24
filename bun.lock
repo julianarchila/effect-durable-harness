@@ -151,6 +151,7 @@
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
         "@effect-durable-harness/delta": "workspace:*",
+        "@effect-durable-harness/files": "workspace:*",
         "@effect-durable-harness/host": "workspace:*",
         "@effect-durable-harness/sandbox": "workspace:*",
       },
@@ -200,6 +201,23 @@
         "@effect/platform-node": "catalog:",
         "@effect/sql-sqlite-node": "catalog:",
         "@effect/vitest": "catalog:",
+        "effect": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/files": {
+      "name": "@effect-durable-harness/files",
+      "version": "0.4.0",
+      "dependencies": {
+        "@effect-durable-harness/core": "workspace:*",
+      },
+      "devDependencies": {
+        "@effect/vitest": "catalog:",
+        "@types/bun": "catalog:",
         "effect": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:",
@@ -530,6 +548,8 @@
     "@effect-durable-harness/example-cloudflare-support": ["@effect-durable-harness/example-cloudflare-support@workspace:examples/cloudflare-support"],
 
     "@effect-durable-harness/example-rivet-chat": ["@effect-durable-harness/example-rivet-chat@workspace:examples/rivet-chat"],
+
+    "@effect-durable-harness/files": ["@effect-durable-harness/files@workspace:packages/files"],
 
     "@effect-durable-harness/host": ["@effect-durable-harness/host@workspace:packages/host"],
 

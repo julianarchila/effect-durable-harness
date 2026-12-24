@@ -73,7 +73,7 @@ test(
 );
 
 test(
-  "a Session that only sleeps holds the alarm at its deadline, with no keep-alive",
+  "a Session that only sleeps keeps the alarm its activity left, which sets the next one at the deadline",
   Effect.gen(function* () {
     const { url } = yield* stack;
     const name = objectName("alarm-sleep");
@@ -83,7 +83,9 @@ test(
       state(url, name),
       (current) => current.nextWakeAt === at && !current.activeWork,
     );
-    expect(settledState.alarm).toBe(at);
+    expect(settledState.alarm).toBeGreaterThan(settledState.now);
+    expect(settledState.alarm).toBeLessThanOrEqual(at);
+    yield* eventually(state(url, name), (current) => current.alarm === at);
   }),
 );
 

@@ -6,16 +6,39 @@
 import * as Predicate from "effect/Predicate";
 import type * as Types from "effect/Types";
 import {
+  fileLine,
   getCurrentTools,
   type AssistantMessage,
+  type FileContent,
+  type FileRef,
   type ImageContent,
   type Message,
   type SystemMessage,
   type TextContent,
 } from "@effect-durable-harness/core/Message";
-import type { ResolvedModel } from "@effect-durable-harness/core/Models";
+import type { RequestFiles, ResolvedModel } from "@effect-durable-harness/core/Models";
 
 const isSystem = (message: Message): message is SystemMessage => message.role === "system";
+
+/** A file's bytes, where a request sends them. */
+export interface FileBytes {
+  readonly type: "fileBytes";
+  readonly file: FileRef;
+  readonly bytes: Uint8Array;
+}
+
+/** What a provider is given of a user message or a tool result: text, and the media its model reads. */
+export type ProviderContent = TextContent | ImageContent | FileBytes;
+
+/** A request's message once every file is its line of text, with its bytes after it where they are sent. */
+export type ProviderMessage =
+  | Exclude<Message, { readonly role: "user" | "toolResult" }>
+  | (Omit<Extract<Message, { readonly role: "user" }>, "content"> & {
+      readonly content: string | ReadonlyArray<ProviderContent>;
+    })
+  | (Omit<Extract<Message, { readonly role: "toolResult" }>, "content"> & {
+      readonly content: ReadonlyArray<ProviderContent>;
+    });
 
 /** The text of a message's content. */
 export const contentText = (
@@ -104,28 +127,68 @@ export const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not
 export const NON_VISION_TOOL_IMAGE_PLACEHOLDER =
   "(tool image omitted: model does not support images)";
 
-/** One placeholder per run of images. */
-const replaceImagesWithPlaceholder = (
-  content: ReadonlyArray<TextContent | ImageContent>,
+/** The image types every provider here takes. Another image type (HEIC, SVG) is refused by some. */
+const IMAGE_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+/** The input a model must accept to be sent a file's bytes, or none when no model is sent them. */
+const fileInput = (file: FileRef): "image" | "pdf" | undefined => {
+  const mediaType = file.mediaType.toLowerCase();
+  if (IMAGE_TYPES.has(mediaType)) return "image";
+  return mediaType === "application/pdf" ? "pdf" : undefined;
+};
+
+/** A file's bytes, when the request carries them and its model reads their type. */
+const bytesToSend = (
+  file: FileRef,
+  model: ResolvedModel,
+  files: RequestFiles,
+): Uint8Array | undefined => {
+  const input = fileInput(file);
+  return input !== undefined && model.input.includes(input) ? files.get(file.id) : undefined;
+};
+
+/**
+ * Content as a provider takes it. A file is its line, which names the ID a tool takes, followed by its bytes when
+ * the request sends them. An image a model without image input cannot read becomes `placeholder`, one per run of
+ * images.
+ */
+const providerContent = (
+  content: ReadonlyArray<TextContent | ImageContent | FileContent>,
+  model: ResolvedModel,
+  files: RequestFiles,
   placeholder: string,
-): Array<TextContent> => {
-  const result: Array<TextContent> = [];
+): Array<ProviderContent> => {
+  const vision = model.input.includes("image");
+  const result: Array<ProviderContent> = [];
   let previousWasPlaceholder = false;
   for (const block of content) {
-    if (block.type === "image") {
+    if (block.type === "image" && !vision) {
       if (!previousWasPlaceholder) result.push({ type: "text", text: placeholder });
       previousWasPlaceholder = true;
       continue;
     }
+    if (block.type === "file") {
+      result.push({ type: "text", text: fileLine(block.file) });
+      const bytes = bytesToSend(block.file, model, files);
+      if (bytes !== undefined) result.push({ type: "fileBytes", file: block.file, bytes });
+      previousWasPlaceholder = false;
+      continue;
+    }
     result.push(block);
-    previousWasPlaceholder = block.text === placeholder;
+    previousWasPlaceholder = block.type === "text" && block.text === placeholder;
   }
   return result;
 };
 
 /**
  * `transformMessages`, first pass: images become a placeholder for a model
- * without image input; a response from another model loses what only its own model can read (redacted thinking,
+ * without image input; a file becomes its line of text, with the bytes a hook loaded when the model reads them; a
+ * response from another model loses what only its own model can read (redacted thinking,
  * signatures, empty thinking), and its thinking becomes text.
  *
  * There is no second pass that drops errored or aborted responses and synthesizes missing tool results: the kernel's
@@ -135,37 +198,38 @@ const replaceImagesWithPlaceholder = (
 export const transformMessages = (
   messages: ReadonlyArray<Message>,
   model: ResolvedModel,
-): Array<Message> => {
-  const vision = model.input.includes("image");
-  return messages.map((message): Message => {
+  files: RequestFiles = new Map(),
+): Array<ProviderMessage> =>
+  messages.map((message): ProviderMessage => {
     switch (message.role) {
       case "system":
         return message;
       case "user":
-        return vision || Predicate.isString(message.content)
-          ? message
+        return Predicate.isString(message.content)
+          ? { ...message, content: message.content }
           : {
               ...message,
-              content: replaceImagesWithPlaceholder(
+              content: providerContent(
                 message.content,
+                model,
+                files,
                 NON_VISION_USER_IMAGE_PLACEHOLDER,
               ),
             };
       case "toolResult":
-        return vision
-          ? message
-          : {
-              ...message,
-              content: replaceImagesWithPlaceholder(
-                message.content,
-                NON_VISION_TOOL_IMAGE_PLACEHOLDER,
-              ),
-            };
+        return {
+          ...message,
+          content: providerContent(
+            message.content,
+            model,
+            files,
+            NON_VISION_TOOL_IMAGE_PLACEHOLDER,
+          ),
+        };
       case "assistant":
         return transformAssistant(message, model);
     }
   });
-};
 
 const transformAssistant = (message: AssistantMessage, model: ResolvedModel): AssistantMessage => {
   const isSameModel =

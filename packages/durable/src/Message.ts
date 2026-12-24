@@ -9,6 +9,7 @@
  *
  * @since 0.0.0
  */
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 // -----------------------------------------------------------------------------
@@ -76,6 +77,113 @@ export const ImageContent = Schema.Struct({
 export type ImageContent = typeof ImageContent.Type;
 
 /**
+ * Identity of one file in the Session's store.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export const FileId = Schema.NonEmptyString.pipe(Schema.brand("durable/FileId"));
+/**
+ * The type of `FileId`.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export type FileId = typeof FileId.Type;
+
+// A message is a JSON codec whose type is its encoding, which a brand is not: its encoding is a plain string. This
+// schema checks the same string and keeps the branded type.
+const FileIdValue = Schema.declare(
+  (input): input is FileId => Predicate.isString(input) && input.length > 0,
+  { identifier: "FileId" },
+);
+
+/**
+ * A file by reference: what a transcript holds of it. Its bytes live in a store the consumer chooses, under `id`;
+ * the kernel never reads them.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export const FileRef = Schema.Struct({
+  id: FileIdValue,
+  name: Schema.String,
+  mediaType: Schema.String,
+  /** In bytes. */
+  size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+/**
+ * The type of `FileRef`.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export type FileRef = typeof FileRef.Type;
+
+/**
+ * A file, by reference. A model reads it as `fileLine`; a `beforeRequest` hook can also load its bytes for a
+ * request (`GenerateRequest.files`), which travel beside the messages: a transcript holds no bytes.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export const FileContent = Schema.Struct({
+  type: Schema.Literal("file"),
+  file: FileRef,
+});
+/**
+ * The type of `FileContent`.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export type FileContent = typeof FileContent.Type;
+
+const SIZE_UNITS = ["KB", "MB", "GB"] as const;
+
+/** A size as a person reads it: `812 bytes`, `1.2 MB`. */
+const formatSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} bytes`;
+  let value = bytes / 1024;
+  let unit = 0;
+  // The unit is the one the rounded number fits: 1024 KB is written 1.0 MB.
+  while (Math.round(value) >= 1024 && unit < SIZE_UNITS.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value < 9.95 ? value.toFixed(1) : Math.round(value)} ${SIZE_UNITS[unit]}`;
+};
+
+/**
+ * A word of a file's reference as `fileLine` writes it. Each is its sender's: one with a line break, a bracket or
+ * a character that reorders text would read as more than one line, or as another file's.
+ */
+const lineWord = (text: string): string =>
+  text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}[\]]+/gu, " ").trim();
+
+/**
+ * A file's name as a model reads it in `fileLine`: what the model will call the file, so what to name a copy of it
+ * the model is to find.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export const fileLineName = (file: FileRef): string => lineWord(file.name);
+
+/**
+ * The one line of text a file is wherever text is needed: a request that carries no bytes for it, the source of a
+ * compaction's summary, a token estimate. It names the ID, so a model that reads it can ask for the file. `note`
+ * says why the file is only a line and what to do about it.
+ *
+ * @category content
+ * @since 0.5.0
+ */
+export const fileLine = (file: FileRef, note?: string): string => {
+  const line = `file ${lineWord(file.id)}: ${fileLineName(file)} (${lineWord(file.mediaType)}, ${formatSize(file.size)})`;
+  return note === undefined ? `[${line}]` : `[${line} — ${note}]`;
+};
+
+/**
  * A tool call the model made.
  *
  * @category content
@@ -98,14 +206,14 @@ export const ToolCall = Schema.Struct({
 export type ToolCall = typeof ToolCall.Type;
 
 /**
- * What a user message holds: a string, or text and images.
+ * What a user message holds: a string, or text, images and files.
  *
  * @category content
  * @since 0.0.0
  */
 export const UserContent = Schema.Union([
   Schema.String,
-  Schema.Array(Schema.Union([TextContent, ImageContent])),
+  Schema.Array(Schema.Union([TextContent, ImageContent, FileContent])),
 ]);
 /**
  * The type of `UserContent`.
@@ -116,12 +224,14 @@ export const UserContent = Schema.Union([
 export type UserContent = typeof UserContent.Type;
 
 /**
- * What a tool result holds: text and images.
+ * What a tool result holds: text, images and files.
  *
  * @category content
  * @since 0.0.0
  */
-export const ToolResultContent = Schema.Array(Schema.Union([TextContent, ImageContent]));
+export const ToolResultContent = Schema.Array(
+  Schema.Union([TextContent, ImageContent, FileContent]),
+);
 /**
  * The type of `ToolResultContent`.
  *

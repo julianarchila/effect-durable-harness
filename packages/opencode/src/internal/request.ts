@@ -10,28 +10,31 @@ import type {
   ToolResultValue,
 } from "@opencode/ai/effect";
 import { Media } from "@opencode/ai/effect";
+import * as Base64 from "effect/encoding/Base64";
 import * as Predicate from "effect/Predicate";
 import type * as Types from "effect/Types";
 import {
   getCurrentTools,
   type AssistantMessage,
   type ImageContent,
-  type Message,
   type TextContent,
   type ThinkingLevel,
-  type ToolResultMessage,
-  type UserMessage,
 } from "@effect-durable-harness/core/Message";
 import type { GenerateRequest, StreamOptions } from "@effect-durable-harness/core/Models";
 import type { OpencodeModel } from "../OpencodeModels.ts";
 import { GEMINI, replayableSignature, thinkingConfig } from "./gemini.ts";
 import {
   contentText,
+  type FileBytes,
   getSystemMessageText,
+  type ProviderMessage,
   renderSystemMessageUpdate,
   resolveTranscript,
   transformMessages,
 } from "./transcript.ts";
+
+type UserMessage = Extract<ProviderMessage, { readonly role: "user" }>;
+type ToolResultMessage = Extract<ProviderMessage, { readonly role: "toolResult" }>;
 
 type RequestInput = LLMRequestInput;
 
@@ -53,6 +56,7 @@ export const toRequest = (model: OpencodeModel, request: GenerateRequest): Reque
   const resolved = transformMessages(
     resolveTranscript(request.messages, model.supportsMidConvoSystemMessages ?? false),
     model,
+    request.files,
   );
   const system: Array<{ readonly type: "text"; readonly text: string }> = [];
   const messages: Array<OcMessage.Input> = [];
@@ -105,7 +109,7 @@ export const toRequest = (model: OpencodeModel, request: GenerateRequest): Reque
 // -----------------------------------------------------------------------------
 
 const toMessage = (
-  message: Exclude<Message, { readonly role: "system" }>,
+  message: Exclude<ProviderMessage, { readonly role: "system" }>,
   key: string,
   gemini: boolean,
 ): OcMessage.Input | undefined => {
@@ -138,10 +142,15 @@ const userContent = (message: UserMessage): Array<UserPart> =>
 
 const textPart = (part: TextContent): UserPart => ({ type: "text", text: part.text });
 
-const mediaPart = (part: ImageContent): UserPart => ({
-  type: "media",
-  media: Media.base64(part.data, part.mimeType),
-});
+/** An inline image, or a file's bytes, which go with its name. */
+const mediaPart = (part: ImageContent | FileBytes): UserPart =>
+  part.type === "image"
+    ? { type: "media", media: Media.base64(part.data, part.mimeType) }
+    : {
+        type: "media",
+        media: Media.bytes(part.bytes, part.file.mediaType),
+        filename: part.file.name,
+      };
 
 const assistantContent = (message: AssistantMessage, key: string): Array<AssistantPart> =>
   message.content.flatMap((block): Array<AssistantPart> => {
@@ -226,21 +235,28 @@ const signed = (key: string, signature: string | undefined) =>
   signature === undefined ? {} : { native: { [key]: { thoughtSignature: signature } } };
 
 /**
- * A result's text is joined by newlines, and its images are sent as blocks. opencode's `error` result carries text only (`ToolResultValue`), so an error result's
- * images are dropped and the model sees only its text. Sending it as `content` instead would keep the images but lose
+ * A result's text is joined by newlines, and its images and the bytes of its files are sent as blocks. opencode's `error`
+ * result carries text only (`ToolResultValue`), so an error result's images and the bytes of its files are dropped:
+ * the model sees its text, the files' lines among it. Sending it as `content` instead would keep them but lose
  * `is_error`, which the model reads to tell a failure from a success.
  */
 const toolResult = (message: ToolResultMessage): ToolResultValue => {
   const text = contentText(message.content);
   if (message.isError) return { type: "error", value: text };
-  if (!message.content.some((part) => part.type === "image")) return { type: "text", value: text };
+  if (message.content.every((part) => part.type === "text")) return { type: "text", value: text };
   return {
     type: "content",
-    value: message.content.map((part) =>
-      part.type === "text"
-        ? { type: "text", text: part.text }
-        : { type: "file", uri: `data:${part.mimeType};base64,${part.data}`, mime: part.mimeType },
-    ),
+    value: message.content.map((part) => {
+      if (part.type === "text") return { type: "text", text: part.text };
+      return part.type === "image"
+        ? { type: "file", uri: `data:${part.mimeType};base64,${part.data}`, mime: part.mimeType }
+        : {
+            type: "file",
+            uri: `data:${part.file.mediaType};base64,${Base64.encode(part.bytes)}`,
+            mime: part.file.mediaType,
+            name: part.file.name,
+          };
+    }),
   };
 };
 

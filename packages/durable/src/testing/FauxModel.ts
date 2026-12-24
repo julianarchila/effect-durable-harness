@@ -43,6 +43,8 @@ import {
   type AssistantMessage,
   type DeferredHandle,
   emptyUsage,
+  fileLine,
+  type FileContent,
   type ImageContent,
   type Message,
   type StopReason,
@@ -50,7 +52,6 @@ import {
   type TextContent,
   type ThinkingContent,
   type ToolCall,
-  type ToolResultMessage,
 } from "../Message.ts";
 import {
   type AssistantMessageEvent,
@@ -207,7 +208,7 @@ const isBlockArray = (
 export interface FauxModelDefinition {
   readonly id: string;
   readonly reasoning?: boolean | undefined;
-  readonly input?: ReadonlyArray<"text" | "image"> | undefined;
+  readonly input?: ResolvedModel["input"] | undefined;
   readonly cost?: CostRates | undefined;
   readonly contextWindow?: number | undefined;
   readonly maxTokens?: number | undefined;
@@ -981,12 +982,16 @@ const commonPrefixLength = (a: string, b: string): number => {
   return index;
 };
 
-const contentToText = (content: string | ReadonlyArray<TextContent | ImageContent>): string => {
+const contentToText = (
+  content: string | ReadonlyArray<TextContent | ImageContent | FileContent>,
+): string => {
   if (Predicate.isString(content)) return content;
   return content
-    .map((block) =>
-      block.type === "text" ? block.text : `[image:${block.mimeType}:${block.data.length}]`,
-    )
+    .map((block) => {
+      if (block.type === "text") return block.text;
+      if (block.type === "image") return `[image:${block.mimeType}:${block.data.length}]`;
+      return fileLine(block.file);
+    })
     .join("\n");
 };
 
@@ -999,7 +1004,7 @@ const assistantContentToText = (content: ReadonlyArray<FauxContentBlock>): strin
     })
     .join("\n");
 
-const toolResultToText = (message: ToolResultMessage): string =>
+const toolResultToText = (message: Extract<Message, { readonly role: "toolResult" }>): string =>
   [message.toolName, ...message.content.map((block) => contentToText([block]))].join("\n");
 
 // The content, then its sections.

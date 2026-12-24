@@ -19,6 +19,7 @@ import type {
 import type { TaskId } from "../Ids.ts";
 import type { NestedToolSummary, ToolSlot } from "../Live.ts";
 import type {
+  FileContent,
   ImageContent,
   TextContent,
   ToolCall,
@@ -604,11 +605,11 @@ const structuredOutputError = (
 
 /**
  * A schema-less tool's value for programs, its bounded output: one text
- * item as its string, one image as itself, no items as `""`, and the content list otherwise.
+ * item as its string, one image or file as itself, no items as `""`, and the content list otherwise.
  */
 export const outputValue = (
   output: ToolResultContent,
-): string | ImageContent | ToolResultContent => {
+): string | ImageContent | FileContent | ToolResultContent => {
   if (output.length === 0) return "";
   if (output.length > 1) return output;
   const only = output[0]!;

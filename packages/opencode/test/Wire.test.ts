@@ -8,6 +8,8 @@ import * as Schema from "effect/Schema";
 import {
   type AssistantMessage,
   emptyUsage,
+  FileId,
+  type FileRef,
   type Message,
   type StopReason,
   type SystemMessage,
@@ -697,6 +699,171 @@ describe("images", () => {
         body.messages[2]!.content[0]!.content,
         "radar\n(tool image omitted: model does not support images)",
       );
+    }),
+  );
+});
+
+// -----------------------------------------------------------------------------
+// Files
+// -----------------------------------------------------------------------------
+
+const PDF = "JVBERi0xLjQK";
+
+const photo: FileRef = {
+  id: FileId.make("file_1"),
+  name: "photo.png",
+  mediaType: "image/png",
+  size: 8,
+};
+const report: FileRef = {
+  id: FileId.make("file_2"),
+  name: "report.pdf",
+  mediaType: "application/pdf",
+  size: 9,
+};
+const sheet: FileRef = {
+  id: FileId.make("file_3"),
+  name: "sales.xlsx",
+  mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  size: 2048,
+};
+
+const bytesOf = (base64: string): Uint8Array =>
+  Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+
+const file = (ref: FileRef) => ({ type: "file" as const, file: ref });
+
+/** A user message with an image, a PDF and a spreadsheet, and a tool result with the same image and spreadsheet. */
+const withFiles: ReadonlyArray<Message> = [
+  system,
+  {
+    role: "user",
+    content: [{ type: "text", text: "Read these." }, file(photo), file(report), file(sheet)],
+    timestamp: 2,
+  },
+  {
+    ...answer,
+    content: [
+      { type: "toolCall", id: "toolu_1", name: "get_weather", arguments: { city: "Bogotá" } },
+    ],
+    stopReason: "toolUse",
+  },
+  {
+    role: "toolResult",
+    toolCallId: "toolu_1",
+    toolName: "get_weather",
+    content: [{ type: "text", text: "radar" }, file(photo), file(sheet)],
+    isError: false,
+    timestamp: 4,
+  },
+];
+
+/** The bytes a hook loaded: every file's, the spreadsheet's included, which no model is sent. */
+const files = new Map([
+  [photo.id, bytesOf(PNG)],
+  [report.id, bytesOf(PDF)],
+  [sheet.id, bytesOf("UEsDBA==")],
+]);
+
+const PHOTO_LINE = "[file file_1: photo.png (image/png, 8 bytes)]";
+const REPORT_LINE = "[file file_2: report.pdf (application/pdf, 9 bytes)]";
+const SHEET_LINE =
+  "[file file_3: sales.xlsx (application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, 2.0 KB)]";
+
+describe("files", () => {
+  it.effect(
+    "a model that reads images and PDF gets each file's line, and the loaded bytes after it",
+    () =>
+      Effect.gen(function* () {
+        const body = yield* sentBody({
+          messages: withFiles,
+          request: { files },
+          model: { ...haiku55, input: ["text", "image", "pdf"] },
+        });
+        const user = body.messages[0]!.content;
+        assert.deepStrictEqual(
+          user.map((part) => part.text ?? part.type),
+          ["Read these.", PHOTO_LINE, "image", REPORT_LINE, "document", SHEET_LINE],
+        );
+        assert.deepStrictEqual(user[2]!.source, {
+          type: "base64",
+          media_type: "image/png",
+          data: PNG,
+        });
+        assert.deepStrictEqual(user[4]!.source, {
+          type: "base64",
+          media_type: "application/pdf",
+          data: PDF,
+        });
+        assert.deepStrictEqual(body.messages[2]!.content[0]!.content, [
+          { type: "text", text: "radar" },
+          { type: "text", text: PHOTO_LINE },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } },
+          { type: "text", text: SHEET_LINE },
+        ]);
+      }),
+  );
+
+  it.effect("a model without PDF input gets the PDF as its line", () =>
+    Effect.gen(function* () {
+      const body = yield* sentBody({ messages: withFiles, request: { files } });
+      assert.deepStrictEqual(
+        body.messages[0]!.content.map((part) => part.text ?? part.type),
+        ["Read these.", PHOTO_LINE, "image", REPORT_LINE, SHEET_LINE],
+      );
+    }),
+  );
+
+  it.effect(
+    "a model with text input only, or a request without bytes, gets every file as its line",
+    () =>
+      Effect.gen(function* () {
+        const lines = ["Read these.", PHOTO_LINE, REPORT_LINE, SHEET_LINE];
+        const textOnly = yield* sentBody({
+          messages: withFiles,
+          request: { files },
+          model: { ...haiku55, input: ["text"] },
+        });
+        assert.deepStrictEqual(
+          textOnly.messages[0]!.content.map((part) => part.text),
+          lines,
+        );
+        const unloaded = yield* sentBody({
+          messages: withFiles,
+          model: { ...haiku55, input: ["text", "image", "pdf"] },
+        });
+        assert.deepStrictEqual(
+          unloaded.messages[0]!.content.map((part) => part.text),
+          lines,
+        );
+      }),
+  );
+
+  it.effect("an image of a type not every provider takes is its line", () =>
+    Effect.gen(function* () {
+      const heic: FileRef = { ...photo, name: "photo.heic", mediaType: "image/heic" };
+      const body = yield* sentBody({
+        messages: [system, { role: "user", content: [file(heic)], timestamp: 2 }],
+        request: { files },
+      });
+      assert.deepStrictEqual(
+        body.messages[0]!.content.map((part) => part.text),
+        ["[file file_1: photo.heic (image/heic, 8 bytes)]"],
+      );
+    }),
+  );
+
+  it.effect("a failed tool result keeps its text and the lines of its files", () =>
+    Effect.gen(function* () {
+      const result = withFiles[3]!;
+      assert(result.role === "toolResult");
+      const body = yield* sentBody({
+        messages: [system, question, withFiles[2]!, { ...result, isError: true }],
+        request: { files },
+      });
+      const sent = body.messages[2]!.content[0]!;
+      assert.isTrue(sent.is_error);
+      assert.strictEqual(sent.content, `radar\n${PHOTO_LINE}\n${SHEET_LINE}`);
     }),
   );
 });

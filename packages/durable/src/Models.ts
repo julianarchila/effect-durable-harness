@@ -17,6 +17,7 @@ import type * as Stream from "effect/Stream";
 import type {
   AssistantMessage,
   DeferredHandle,
+  FileId,
   Message,
   StopReason,
   ThinkingLevel,
@@ -68,8 +69,8 @@ export interface ResolvedModel {
   readonly maxTokens: number;
   /** Whether the model takes a reasoning effort. */
   readonly reasoning: boolean;
-  /** Input it accepts; a model without `image` gets a text placeholder instead of an image. */
-  readonly input: ReadonlyArray<"text" | "image">;
+  /** Input it accepts; a model without `image` or `pdf` gets a line of text instead of one. */
+  readonly input: ReadonlyArray<"text" | "image" | "pdf">;
   /** A tier applies when input tokens (uncached, cache reads and writes) exceed `inputTokensAbove`. */
   readonly cost: CostRates & {
     readonly tiers?: ReadonlyArray<CostRates & { readonly inputTokensAbove: number }> | undefined;
@@ -115,6 +116,14 @@ export const StreamOptions = Schema.Struct({
 export type StreamOptions = typeof StreamOptions.Type;
 
 /**
+ * The bytes of files, by ID, for one request.
+ *
+ * @category models
+ * @since 0.5.0
+ */
+export type RequestFiles = ReadonlyMap<FileId, Uint8Array>;
+
+/**
  * One model request: the model context and the attempt's pinned options. The
  * system prompt and the tools are in the context's system messages.
  *
@@ -123,6 +132,12 @@ export type StreamOptions = typeof StreamOptions.Type;
  */
 export interface GenerateRequest {
   readonly messages: ReadonlyArray<Message>;
+  /**
+   * The bytes of files of `messages`, by ID: what a `beforeRequest` hook loaded for the model to read. A file with
+   * bytes here is sent as its line followed by its bytes, wherever it stands, to a model that reads its type; any
+   * other file is its line (`fileLine`). They exist only in the request: no entry holds them.
+   */
+  readonly files?: RequestFiles | undefined;
   /** Absent for `off`. */
   readonly reasoning?: ThinkingLevel | undefined;
   /** The conversation's provider session (`core.provider`), for provider-side caching. */

@@ -20,7 +20,7 @@ import type { ToolExecutionResult } from "./AgentTool.ts";
 import type { CompactionReason } from "./Compaction.ts";
 import { type ConversationId, type EntryId, EntryIdValue, type TaskId } from "./Ids.ts";
 import type { AssistantMessage, Message, ToolCall, UserContent } from "./Message.ts";
-import type { ResolvedModel } from "./Models.ts";
+import type { RequestFiles, ResolvedModel } from "./Models.ts";
 import type { EntryRecord } from "./Records.ts";
 import type { DocSnapshot, DocSnapshotAsOf } from "./Session.ts";
 import type { InvalidSignal, Signal, SignalState } from "./Signal.ts";
@@ -130,17 +130,43 @@ export interface AfterToolsDecision {
 }
 
 /**
+ * What a `beforeRequest` hook is given: one request attempt, as the hooks before it left it.
+ *
+ * @category models
+ * @since 0.5.0
+ */
+export interface BeforeRequest {
+  readonly messages: ReadonlyArray<Message>;
+  /** The model the request goes to, so a hook can load the files it reads and leave the rest. */
+  readonly model: ResolvedModel;
+  /** The bytes loaded so far (`GenerateRequest.files`). */
+  readonly files: RequestFiles;
+}
+
+/**
+ * What a `beforeRequest` hook answers: the request's messages, and the bytes of its files when the hook loads any.
+ *
+ * @category models
+ * @since 0.5.0
+ */
+export interface RequestReplacement {
+  readonly messages: ReadonlyArray<Message>;
+  /** In place of the bytes the hook was given; left as they were when absent. */
+  readonly files?: RequestFiles | undefined;
+}
+
+/**
  * Hooks of the built-in generation task.
  *
  * @category models
  * @since 0.0.0
  */
 export interface GenerationHooks<E = never, R = never> {
-  /** Before every request attempt, recovery included; the result replaces the messages of that request only. */
+  /** Before every request attempt, recovery included; the result replaces that request's messages and files only. */
   readonly beforeRequest: (
-    request: { readonly messages: ReadonlyArray<Message> },
+    request: BeforeRequest,
     context: HookContext,
-  ) => Effect.Effect<{ readonly messages: ReadonlyArray<Message> } | undefined, E, R>;
+  ) => Effect.Effect<RequestReplacement | undefined, E, R>;
   /**
    * After the model service builds the provider request body, before it is sent; the result replaces the body
    * for that request only. Runs each time the body is built; compaction requests do not use it.

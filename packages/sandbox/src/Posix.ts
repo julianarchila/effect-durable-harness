@@ -81,10 +81,13 @@ exit 0`;
  * Claims the id, records its pid, runs the command, records its exit code and posts it to the bridge. It looks for
  * `killed` once its pid is there, and `KILL` looks for the pid once `killed` is there, so one always sees the other.
  *
+ * The claim is a file the shell creates only if there is none (`set -C`). Not `mkdir`: the one of Ubuntu 26.04 (uutils)
+ * let two callers that race both succeed.
+ *
  * Python loads what the report needs while the command runs: on Cloudflare its first start after some 15 s took about
  * 10 s, which delayed every exit.
  */
-const RUNNER = `mkdir "$HARNESS_RUN_DIR/started" 2>/dev/null || exit
+const RUNNER = `(set -C; : > "$HARNESS_RUN_DIR/started") 2>/dev/null || exit
 echo $$ > "$HARNESS_RUN_DIR/pid.new" && mv "$HARNESS_RUN_DIR/pid.new" "$HARNESS_RUN_DIR/pid"
 [ -e "$HARNESS_RUN_DIR/killed" ] && exit
 python3 - <<'PY'

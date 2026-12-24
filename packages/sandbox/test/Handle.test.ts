@@ -160,7 +160,7 @@ const local = (environment: Readonly<Record<string, string>> = {}) =>
           ),
         );
       });
-    return Posix.handle({ provider: "local", id: directory }, exec);
+    return { ...Posix.handle({ provider: "local", id: directory }, exec), run: exec };
   });
 
 contract("the memory sandbox", memory);
@@ -208,6 +208,41 @@ describe("Posix", () => {
       yield* handle.spawn(command(id, "echo hello"));
       yield* exited(handle, id);
       assert.strictEqual((yield* handle.output(id, 100)).text, "hello\n");
+    }),
+  );
+
+  it.live("runs a command once, however many spawns race", () =>
+    Effect.gen(function* () {
+      const handle = yield* local();
+      const id = nextId();
+      const spawn = handle.spawn(command(id, `echo ran >> ${id}; sleep 0.2`));
+      yield* Effect.all(
+        Array.from({ length: 8 }, () => spawn),
+        { concurrency: "unbounded" },
+      );
+      yield* exited(handle, id);
+      // A second process would have started by now.
+      yield* Effect.sleep("500 millis");
+      assert.strictEqual((yield* handle.exec(`cat ${id}`)).stdout, "ran\n");
+    }),
+  );
+
+  it.live("uses no input that was cut off", () =>
+    Effect.gen(function* () {
+      const whole = yield* local();
+      const cut = Posix.handle(whole.ref, (argv, options) =>
+        whole.run(argv, { ...options, stdin: options.stdin?.slice(0, -4) }),
+      );
+      const id = nextId();
+      const spawned = yield* Effect.flip(cut.spawn(command(id, "echo hello > ran")));
+      assert.strictEqual(spawned.message, "Cannot start the command: the command was cut off");
+      const written = yield* Effect.flip(cut.writeFile("ran", "content"));
+      assert.strictEqual(written.message, "Cannot write ran: the content was cut off");
+      assert.isTrue(Option.isNone(yield* whole.readFile("ran")));
+      // The rerun, whole.
+      yield* whole.spawn(command(id, "echo hello"));
+      yield* exited(whole, id);
+      assert.strictEqual((yield* whole.output(id, 100)).text, "hello\n");
     }),
   );
 

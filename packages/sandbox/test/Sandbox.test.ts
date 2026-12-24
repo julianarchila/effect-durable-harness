@@ -31,6 +31,9 @@ const count = (name: string) => {
   runs[name] = (runs[name] ?? 0) + 1;
 };
 
+/** How many times `gated` got its readings: their call is over, so another Harness does not repeat it. */
+let answered = 0;
+
 const GetReadings = AgentTool.make("get_readings", {
   description: "A page of a sensor's readings.",
   parameters: Schema.Struct({ sensor: Schema.String, page: Schema.Number }),
@@ -125,6 +128,7 @@ const programs = (gate: Deferred.Deferred<void>) =>
     gated: (process) =>
       Effect.gen(function* () {
         yield* process.callTool("get_readings", { sensor: "t1", page: 3 });
+        answered++;
         yield* Deferred.await(gate);
         const note = yield* process.callTool("save_note", { text: "after the gate" });
         // SAFETY: save_note's structuredOutput schema.
@@ -203,6 +207,7 @@ interface FixtureOptions {
 const fixture = (options: FixtureOptions = {}) =>
   Effect.gen(function* () {
     runs = {};
+    answered = 0;
     const gate = yield* Deferred.make<void>();
     const sandboxes = yield* Memory.make(interpreter(gate));
     const sandbox = Tools.extension({
@@ -336,15 +341,9 @@ describe("Sandbox", () => {
         const { gate, sandboxes, openHarness } = yield* fixture();
         const first = yield* openHarness;
         yield* first.root.submit({ type: "input", content: "gated" });
-        yield* waitFor(Effect.sync(() => runs["get_readings"] === 1));
-        // The call parks once it answered; then the host goes away while the program keeps running.
-        yield* waitFor(
-          Effect.map(first.harness.inspect, (inspection) =>
-            inspection.tasks.some(
-              (task) => task.record.kind === "core.tool" && task.state.kind === "sleeping",
-            ),
-          ),
-        );
+        yield* waitFor(Effect.sync(() => answered === 1));
+        // Then the host goes away while the program keeps running.
+        yield* waitFor(parked(first));
         sandboxes.connect(undefined);
         yield* first.close;
 
@@ -365,7 +364,7 @@ describe("Sandbox", () => {
         const { gate, openHarness } = yield* fixture();
         const opened = yield* openHarness;
         yield* opened.root.submit({ type: "input", content: "gated" });
-        yield* waitFor(Effect.sync(() => runs["get_readings"] === 1));
+        yield* waitFor(Effect.sync(() => answered === 1));
         // SAFETY: the call is running, so its task exists.
         const taskId = (yield* toolTask(opened)) as TaskId;
         const secret = yield* Effect.provide(Effect.service(Bridge.BridgeSecret), SecretLive);
@@ -396,16 +395,16 @@ describe("Sandbox", () => {
 
   it.live("ends a call whose process the sandbox lost, when the watchdog checks", () =>
     Effect.gen(function* () {
-      const { sandboxes, openHarness } = yield* fixture({ checkAfterMs: 200 });
+      const spawned = yield* Deferred.make<null>();
+      const { sandboxes, openHarness } = yield* fixture({
+        checkAfterMs: 200,
+        around: (handle) => ({
+          spawn: (options) => Effect.tap(handle.spawn(options), Deferred.succeed(spawned, null)),
+        }),
+      });
       const opened = yield* openHarness;
       const submission = yield* opened.root.submit({ type: "input", content: "hang" });
-      yield* waitFor(
-        Effect.map(opened.harness.inspect, (inspection) =>
-          inspection.tasks.some(
-            (task) => task.record.kind === "core.tool" && task.state.kind === "sleeping",
-          ),
-        ),
-      );
+      yield* Deferred.await(spawned);
       yield* sandboxes.reset;
       yield* submission.await.pipe(Effect.timeout("5 seconds"));
       const [result] = yield* toolResults(opened.root);
@@ -538,6 +537,24 @@ describe("Sandbox", () => {
       assert.strictEqual(sandboxes.made(), 1);
       const [, result] = yield* toolResults(opened.root);
       assert.strictEqual(textOf(result), "hello\n\n[exit code 0]");
+      yield* opened.close;
+    }),
+  );
+
+  it.live("stores the replacement, so destroying the Session's sandbox destroys that one", () =>
+    Effect.gen(function* () {
+      const { sandboxes, provider, openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      for (const last of [false, true]) {
+        const submission = yield* opened.root.submit({ type: "input", content: "bash" });
+        yield* submission.await.pipe(Effect.timeout("5 seconds"));
+        if (!last) yield* provider.destroy(yield* provider.ensure("session"));
+      }
+      yield* Sandbox.destroy.pipe(
+        Effect.provideService(SandboxProvider, provider),
+        Effect.provideContext(opened.context),
+      );
+      assert.strictEqual(sandboxes.made(), 0);
       yield* opened.close;
     }),
   );

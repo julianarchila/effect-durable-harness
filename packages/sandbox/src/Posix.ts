@@ -8,6 +8,7 @@
 import type { OutputSkip } from "@effect-durable-harness/core/AgentTool";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import {
   Refused,
   SandboxError,
@@ -55,8 +56,9 @@ export type Exec = (
 const RUNS = "/tmp/harness/runs";
 
 /**
- * Stores the command (stdin), then starts the runner detached. Arguments: id, cwd, runner. Cut off anywhere, a rerun
- * does it again: only one runner of an id gets past its claim.
+ * Stores the command (stdin), then starts the runner detached. Arguments: id, cwd, runner, the command's bytes. Cut off
+ * anywhere, a rerun does it again: only one runner of an id gets past its claim. A caller that goes away ends the
+ * input early, and half a command must not run.
  */
 const SPAWN = `set -u
 for program in python3 setsid; do
@@ -67,6 +69,7 @@ d=${RUNS}/$1
 mkdir -p "$d" || exit 1
 t=$(mktemp -d ${RUNS}/.new.XXXXXX) || exit 1
 cat > "$t/cmd" && printf %s "$3" > "$t/run.sh" || exit 1
+[ "$(($(wc -c < "$t/cmd")))" -eq "$4" ] || { rm -r "$t"; echo "the command was cut off" >&2; exit 1; }
 mv "$t/cmd" "$t/run.sh" "$d" && rmdir "$t" || exit 1
 HARNESS_RUN_DIR="$d" HARNESS_CWD="\${2:-$PWD}" setsid sh "$d/run.sh" > /dev/null 2>&1 < /dev/null &
 exit 0`;
@@ -150,12 +153,15 @@ skip=$((size - $2))
 echo "$skip $(($(head -c "$skip" "$f" | wc -l))) $(($(head -c "$skip" "$f" | tail -c 1 | wc -l)))"
 head -c "$size" "$f" | tail -c "$2"`;
 
-/** Writes stdin to a new file beside `$1`, then moves it there. `$2` is its mode. */
+/** Writes stdin, `$3` bytes, to a new file beside `$1`, then moves it there. `$2` is its mode. */
 const WRITE = `case $1 in /*) f=$1 ;; *) f=./$1 ;; esac
-mkdir -p "$(dirname "$f")" && t=$(mktemp "$f.XXXXXX") && cat > "$t" && chmod "$2" "$t" && mv "$t" "$f"`;
+mkdir -p "$(dirname "$f")" && t=$(mktemp "$f.XXXXXX") && cat > "$t" || exit 1
+[ "$(($(wc -c < "$t")))" -eq "$3" ] || { rm "$t"; echo "the content was cut off" >&2; exit 1; }
+chmod "$2" "$t" && mv "$t" "$f"`;
 
 const NEWLINE = 10;
 
+const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
@@ -167,12 +173,7 @@ const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
  */
 export const handle = (ref: SandboxRef, exec: Exec): Handle => {
   /** Runs one of the scripts above with `args`; answers what it wrote. */
-  const script = (
-    failure: string,
-    body: string,
-    args: ReadonlyArray<string>,
-    stdin?: string | Uint8Array,
-  ) =>
+  const script = (failure: string, body: string, args: ReadonlyArray<string>, stdin?: Uint8Array) =>
     Effect.flatMap(exec(["sh", "-c", body, "sh", ...args], { stdin }), (result) =>
       result.exitCode === 0
         ? Effect.succeed(result.stdout)
@@ -197,7 +198,9 @@ export const handle = (ref: SandboxRef, exec: Exec): Handle => {
       ),
     writeFile: (path, content, options) => {
       const mode = options?.executable === true ? "755" : "644";
-      return Effect.asVoid(script(`Cannot write ${path}`, WRITE, [path, mode], content));
+      const bytes = Predicate.isString(content) ? encode(content) : content;
+      const args = [path, mode, String(bytes.length)];
+      return Effect.asVoid(script(`Cannot write ${path}`, WRITE, args, bytes));
     },
     spawn: ({ id, command, cwd, searchPaths, bridge }) => {
       // Exported by the runner: a program's own environment does not reach a detached child in every runtime.
@@ -207,8 +210,9 @@ export const handle = (ref: SandboxRef, exec: Exec): Handle => {
           ([name, directory]) => `export ${name}=${quote(directory)}"\${${name}:+:$${name}}"`,
         ),
       ].join("\n");
-      const args = [id, cwd ?? "", `${environment}\n${RUNNER}`];
-      return Effect.asVoid(script("Cannot start the command", SPAWN, args, command));
+      const bytes = encode(command);
+      const args = [id, cwd ?? "", `${environment}\n${RUNNER}`, String(bytes.length)];
+      return Effect.asVoid(script("Cannot start the command", SPAWN, args, bytes));
     },
     status: (id) =>
       Effect.map(script("Cannot check on the command", STATUS, [id]), (stdout): ProcessStatus => {

@@ -62,29 +62,34 @@ const runId = (call: AgentTool.Call) => call.key("run").replace(/[^A-Za-z0-9_-]/
 
 /** Starts or resumes the run of `call`. */
 export const run = Effect.fnUntraced(function* (call: AgentTool.Call, options: Command) {
-  const now = yield* Clock.currentTimeMillis;
   const parked = Option.getOrUndefined(decodeCheckpoint(call.checkpoint));
   if (parked === undefined) {
     if (options.tools !== undefined) yield* call.admit({ tools: [...options.tools.names] });
     return AgentTool.sleep({
       checkpoint: { _tag: "Starting", failures: 0 } satisfies RunCheckpoint,
-      wakeAt: now,
+      wakeAt: yield* Clock.currentTimeMillis,
     });
   }
   return yield* resume(call, parked, options).pipe(
     // The process may be running: the call tries again later instead of leaving it behind.
     Effect.catchReason("SandboxError", "Unavailable", (_reason, error) =>
-      parked.failures === MAX_FAILURES
-        ? Effect.andThen(Effect.ignore(cancel(call)), Effect.fail(error))
-        : Effect.succeed(
-            AgentTool.sleep({
-              checkpoint: {
-                ...parked,
-                failures: parked.failures + 1,
-              } satisfies RunCheckpoint,
-              wakeAt: now + 1_000 * 2 ** parked.failures,
-            }),
-          ),
+      Effect.gen(function* () {
+        if (parked.failures === MAX_FAILURES) {
+          yield* Effect.ignore(cancel(call));
+          yield* call.output(
+            `The sandbox stopped answering, so the command was given up: ${error.message}`,
+          );
+          return {
+            isError: true,
+            details: { runId: runId(call), status: "lost" } satisfies RunDetails,
+          };
+        }
+        const failures = parked.failures + 1;
+        return AgentTool.sleep({
+          checkpoint: { ...parked, failures } satisfies RunCheckpoint,
+          wakeAt: (yield* Clock.currentTimeMillis) + 1_000 * 2 ** parked.failures,
+        });
+      }),
     ),
   );
 });
@@ -131,7 +136,11 @@ export const cancel = Effect.fnUntraced(
     const sandbox = yield* Sandbox.existing(call);
     if (Option.isSome(sandbox)) yield* sandbox.value.kill(runId(call));
   },
-  Effect.retry({ schedule: Schedule.exponential("200 millis"), times: 4 }),
+  Effect.retry({
+    while: (error) => error._tag === "SandboxError" && error.reason._tag === "Unavailable",
+    schedule: Schedule.exponential("200 millis"),
+    times: 4,
+  }),
 );
 
 const start = Effect.fnUntraced(function* (

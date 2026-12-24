@@ -8,8 +8,7 @@
     "deploy": "alchemy deploy",
     "destroy": "alchemy destroy",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
-    "test": "vitest run --config vitest.workerd.config.ts",
-    "eval": "vitest run --config vitest.eval.config.ts"
+    "test": "vitest run --config vitest.workerd.config.ts"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "catalog:",
@@ -35,7 +34,6 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
-    "exceljs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"

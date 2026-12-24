@@ -25,7 +25,11 @@ import {
   type SandboxRef,
 } from "@effect-durable-harness/sandbox/Sandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { ContainerClient, ContainerExecOptions } from "@alchemy.run/cloudflare/Containers";
+import type {
+  ContainerClient,
+  ContainerExecOptions,
+  ContainerStartupOptions,
+} from "@alchemy.run/cloudflare/Containers";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { Base64Url } from "effect/encoding";
@@ -53,7 +57,23 @@ export interface CloudflareSandboxOptions {
    * or a long command's container stops under it. Default 30 minutes.
    */
   readonly idleTimeout?: Duration.Input | undefined;
+  /**
+   * The container's machine, from its next start. Default `standard-1`: half a CPU and 4 GB. Cloudflare's own default,
+   * `lite` (1/16 of a CPU and 256 MB), costs less but takes 3 s for a command that does nothing and 30 s to import
+   * pandas.
+   */
+  readonly instance?: InstanceSize | undefined;
 }
+
+/** A container's machine, as Cloudflare names it, or its own size. */
+export type InstanceSize =
+  | "lite"
+  | "basic"
+  | "standard-1"
+  | "standard-2"
+  | "standard-3"
+  | "standard-4"
+  | { readonly vcpu: number; readonly memoryMib: number; readonly diskMb: number };
 
 const DEFAULT_HOST = "harness.internal";
 
@@ -281,7 +301,11 @@ const provider = (container: ContainerClient, options: CloudflareSandboxOptions)
       /** Starts the container unless it runs, and routes its bridge requests here. Idempotent. */
       const ready = Host.withRuntimeContext(
         Effect.gen(function* () {
-          yield* container.start({ enableInternet: false });
+          // SAFETY: `instance` is newer than the runtime types this repo resolves; Cloudflare's `start` takes it.
+          yield* container.start({
+            enableInternet: false,
+            instance: options.instance ?? "standard-1",
+          } as ContainerStartupOptions);
           yield* container.setInactivityTimeout(idleTimeoutMs);
           const entrypoint = yield* state.exports["default"]!({ props: {} });
           // Interceptions are dropped when the container restarts: registered on every use.

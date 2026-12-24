@@ -75,15 +75,27 @@ describe("plan", () => {
   it("sets the alarm at the next deadline when the Session only sleeps", () => {
     assert.deepStrictEqual(
       plan({
-        wake: wake(now + 3_600_000, false),
+        wake: wake(now + 60_000, false),
         now,
-        current: Option.some(now + 20_000),
+        current: Option.some(now + 3_600_000),
         keepAliveMs,
       }),
-      { _tag: "Set", at: now + 3_600_000 },
+      { _tag: "Set", at: now + 60_000 },
     );
     assert.deepStrictEqual(
       plan({ wake: wake(now + 3_600_000, false), now, current: Option.none(), keepAliveMs }),
+      { _tag: "Set", at: now + 3_600_000 },
+    );
+  });
+
+  it("keeps an earlier alarm when the Session only sleeps, unless it is past", () => {
+    const sleeping = wake(now + 3_600_000, false);
+    assert.deepStrictEqual(
+      plan({ wake: sleeping, now, current: Option.some(now + 20_000), keepAliveMs }),
+      { _tag: "Keep" },
+    );
+    assert.deepStrictEqual(
+      plan({ wake: sleeping, now, current: Option.some(now - 1), keepAliveMs }),
       { _tag: "Set", at: now + 3_600_000 },
     );
   });

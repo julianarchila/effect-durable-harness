@@ -11,8 +11,6 @@
     "src/server",
     "src/web/worker.ts",
     "test",
-    "eval",
-    "vitest.workerd.config.ts",
-    "vitest.eval.config.ts"
+    "vitest.workerd.config.ts"
   ]
 }

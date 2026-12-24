@@ -7,8 +7,10 @@
  */
 import type { OutputSkip } from "@effect-durable-harness/core/AgentTool";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Stream from "effect/Stream";
 import {
   Refused,
   SandboxError,
@@ -161,14 +163,64 @@ head -c "$size" "$f" | tail -c "$2"`;
 
 /** Writes stdin, `$3` bytes, to a new file beside `$1`, then moves it there. `$2` is its mode. */
 const WRITE = `case $1 in /*) f=$1 ;; *) f=./$1 ;; esac
+[ -d "$f" ] && { echo "it is a directory" >&2; exit 1; }
 mkdir -p "$(dirname "$f")" && t=$(mktemp "$f.XXXXXX") && cat > "$t" || exit 1
 [ "$(($(wc -c < "$t")))" -eq "$3" ] || { rm "$t"; echo "the content was cut off" >&2; exit 1; }
 chmod "$2" "$t" && mv "$t" "$f"`;
+
+/** Makes an empty file beside `$1`, with its missing directories, and prints its name. */
+const BEGIN = `case $1 in /*) f=$1 ;; *) f=./$1 ;; esac
+[ -d "$f" ] && { echo "it is a directory" >&2; exit 1; }
+mkdir -p "$(dirname "$f")" && mktemp "$f.XXXXXX"`;
+
+/** Adds stdin, `$2` bytes, to the file `$1`, which holds `$3` bytes. */
+const APPEND = `[ "$(($(wc -c < "$1")))" -eq "$3" ] || { echo "the file changed while it was written" >&2; exit 1; }
+cat >> "$1" || exit 1
+[ "$(($(wc -c < "$1")))" -eq "$(($2 + $3))" ] || { echo "the content was cut off" >&2; exit 1; }`;
+
+/** Moves the file `$1` to `$2`, with the mode `$3`. A directory made there since is not moved into. */
+const COMMIT = `case $2 in /*) f=$2 ;; *) f=./$2 ;; esac
+[ -d "$f" ] && { echo "it is a directory" >&2; exit 1; }
+chmod "$3" "$1" && mv "$1" "$f"`;
+
+/** Prints `$3` bytes of the file `$1` from the byte `$2`. A pipeline answers for its last program, so the file is checked first. */
+const READ = `[ -f "$1" ] || { echo "there is no such file" >&2; exit 1; }
+[ -r "$1" ] || { echo "the file cannot be read" >&2; exit 1; }
+tail -c "+$(($2 + 1))" "$1" | head -c "$3"`;
+
+/** Prints the size of each file named, a line each; \`-\` for one that is no file it can read. */
+const SIZES = `for f in "$@"; do
+  if [ -f "$f" ] && [ -r "$f" ]; then echo "$(($(wc -c < "$f")))"; else echo -; fi
+done`;
+
+/**
+ * How much of a file one program reads or writes. A program's input and output are held whole, here and in the
+ * platform's own call, so a piece is what the file costs in memory.
+ */
+const PIECE_BYTES = 1024 * 1024;
 
 const NEWLINE = 10;
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+/** A path as a program's argument, which no program reads as an option. */
+const operand = (path: string) => (path.startsWith("/") ? path : `./${path}`);
+
+const concat = (chunks: ReadonlyArray<Uint8Array>, length: number): Uint8Array => {
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
+};
+
+const refused = (message: string) => new SandboxError({ reason: new Refused({ message }) });
+
+/** A count of bytes: a whole number, from 0. */
+const isCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
+
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /**
@@ -184,11 +236,7 @@ export const make = (ref: SandboxRef, exec: Exec): Sandbox => {
     Effect.flatMap(exec(["sh", "-c", body, "sh", ...args], { stdin }), (result) =>
       result.exitCode === 0
         ? Effect.succeed(result.stdout)
-        : Effect.fail(
-            new SandboxError({
-              reason: new Refused({ message: `${failure}: ${decode(result.stderr).trim()}` }),
-            }),
-          ),
+        : Effect.fail(refused(`${failure}: ${decode(result.stderr).trim()}`)),
     );
 
   return {
@@ -209,6 +257,84 @@ export const make = (ref: SandboxRef, exec: Exec): Sandbox => {
       const args = [path, mode, String(bytes.length)];
       return Effect.asVoid(script(`Cannot write ${path}`, WRITE, args, bytes));
     },
+    read: (path, range) => {
+      const failure = `Cannot read ${path}`;
+      const start = range?.offset ?? 0;
+      const end = range?.length === undefined ? undefined : start + range.length;
+      if (!isCount(start) || (end !== undefined && !isCount(end))) {
+        return Stream.fail(refused(`${failure}: a range is of whole bytes, from 0`));
+      }
+      // The next piece's offset; none once a piece came shorter than asked for, which is the file's last.
+      return Stream.unfold(Option.some(start), (next) => {
+        if (Option.isNone(next)) return Effect.succeed(undefined);
+        const offset = next.value;
+        // A range of no bytes is read too: it answers whether there is a file.
+        const wanted = end === undefined ? PIECE_BYTES : Math.min(PIECE_BYTES, end - offset);
+        const args = [operand(path), String(offset), String(wanted)];
+        return Effect.map(script(failure, READ, args), (piece) => {
+          const next = offset + piece.length;
+          const more = piece.length === wanted && next !== end ? Option.some(next) : Option.none();
+          return [piece, more] as const;
+        });
+      }).pipe(Stream.filter((piece) => piece.length > 0));
+    },
+    write: (path, content, options) =>
+      Effect.suspend(() => {
+        const failure = `Cannot write ${path}`;
+        let written = 0;
+        let held: Array<Uint8Array> = [];
+        let heldBytes = 0;
+        const flush = (temporary: string) =>
+          Effect.suspend(() => {
+            if (heldBytes === 0) return Effect.void;
+            const piece = concat(held, heldBytes);
+            const args = [temporary, String(piece.length), String(written)];
+            held = [];
+            heldBytes = 0;
+            return Effect.map(script(failure, APPEND, args, piece), () => {
+              written += piece.length;
+            });
+          });
+        return Effect.acquireUseRelease(
+          Effect.map(script(failure, BEGIN, [path]), (stdout) => decode(stdout).trim()),
+          (temporary) =>
+            Effect.gen(function* () {
+              yield* Stream.runForEach(content, (chunk) =>
+                Effect.gen(function* () {
+                  let from = 0;
+                  while (from < chunk.length) {
+                    const take = Math.min(PIECE_BYTES - heldBytes, chunk.length - from);
+                    held.push(chunk.subarray(from, from + take));
+                    heldBytes += take;
+                    from += take;
+                    if (heldBytes === PIECE_BYTES) yield* flush(temporary);
+                  }
+                }),
+              );
+              yield* flush(temporary);
+              const mode = options?.executable === true ? "755" : "644";
+              yield* script(failure, COMMIT, [temporary, path, mode]);
+            }),
+          // What was written of a file that never got whole is removed; a sandbox that is gone has nothing to
+          // remove.
+          (temporary, exit) =>
+            Exit.isSuccess(exit)
+              ? Effect.void
+              : Effect.ignore(exec(["rm", "-f", "--", temporary], {})),
+        );
+      }),
+    sizes: (paths) =>
+      paths.length === 0
+        ? Effect.succeed([])
+        : Effect.map(script("Cannot look at the files", SIZES, paths.map(operand)), (stdout) => {
+            const lines = decode(stdout).split("\n");
+            return paths.map((_path, index) => {
+              const size = Number(lines[index]);
+              return lines[index] === "-" || !Number.isSafeInteger(size)
+                ? Option.none()
+                : Option.some(size);
+            });
+          }),
     spawn: ({ id, command, cwd, searchPaths, bridge }) => {
       // Exported by the runner: a program's own environment does not reach a detached child in every runtime.
       const environment = [

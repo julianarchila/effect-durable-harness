@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as Posix from "../src/Posix.ts";
 import type { Sandbox, SpawnOptions } from "../src/Sandbox.ts";
 import { SandboxProvider } from "../src/SandboxProvider.ts";
@@ -37,6 +38,10 @@ const exited = (sandbox: Sandbox, id: string) =>
 
 const LINES = 2_000;
 
+/** `length` bytes of a file whose byte `n` is `n % 251`, from `offset`. */
+const patterned = (offset: number, length: number) =>
+  Uint8Array.from({ length }, (_, index) => (offset + index) % 251);
+
 const contract = (name: string, make: Effect.Effect<Sandbox, never, Scope.Scope>) =>
   describe(name, () => {
     it.live("writes a file whole and reads it back; a missing one is none", () =>
@@ -48,6 +53,79 @@ const contract = (name: string, make: Effect.Effect<Sandbox, never, Scope.Scope>
         assert.deepStrictEqual(Option.getOrUndefined(read), new Uint8Array([0, 255, 10]));
         assert.isTrue(Option.isNone(yield* sandbox.readFile(`${path}.missing`)));
       }),
+    );
+
+    it.live("writes a stream to a file and reads it back in pieces, whole or a range", () =>
+      Effect.gen(function* () {
+        const sandbox = yield* make;
+        const path = `/tmp/harness/test/${nextId()} it's/long.bin`;
+        // 2.5 MiB in chunks that end on no piece's boundary; byte `n` is `n % 251`.
+        const SIZE = 2.5 * 1024 * 1024;
+        const CHUNK = 300_007;
+        const content = Stream.map(Stream.range(0, Math.ceil(SIZE / CHUNK) - 1), (index) =>
+          patterned(index * CHUNK, Math.min(CHUNK, SIZE - index * CHUNK)),
+        );
+        yield* sandbox.write(path, content);
+        assert.deepStrictEqual(yield* sandbox.sizes([path, `${path}.missing`, "/tmp"]), [
+          Option.some(SIZE),
+          Option.none(),
+          Option.none(),
+        ]);
+        const pieces = yield* Stream.runCollect(sandbox.read(path));
+        assert.strictEqual(
+          pieces.reduce((total, piece) => total + piece.length, 0),
+          SIZE,
+        );
+        const range = (offset: number, length?: number) =>
+          Stream.mkUint8Array(sandbox.read(path, { offset, length }));
+        assert.deepStrictEqual(yield* range(0, 5), patterned(0, 5));
+        assert.deepStrictEqual(yield* range(1024 * 1024 - 2, 4), patterned(1024 * 1024 - 2, 4));
+        assert.deepStrictEqual(yield* range(SIZE - 3), patterned(SIZE - 3, 3));
+        assert.deepStrictEqual(yield* range(SIZE - 3, 100), patterned(SIZE - 3, 3));
+        assert.deepStrictEqual(yield* range(SIZE + 10), new Uint8Array(0));
+        // The same bytes whole, as `readFile` answers them.
+        const whole = Option.getOrThrow(yield* sandbox.readFile(path));
+        assert.strictEqual(whole.length, SIZE);
+        assert.deepStrictEqual(whole.subarray(CHUNK - 2, CHUNK + 2), patterned(CHUNK - 2, 4));
+        // Writing again replaces the file, also with nothing.
+        yield* sandbox.write(path, Stream.empty);
+        assert.deepStrictEqual(yield* sandbox.sizes([path]), [Option.some(0)]);
+        assert.deepStrictEqual(yield* Stream.mkUint8Array(sandbox.read(path)), new Uint8Array(0));
+      }),
+    );
+
+    it.live(
+      "fails to read a file that is not there, and keeps nothing of a stream that fails",
+      () =>
+        Effect.gen(function* () {
+          const sandbox = yield* make;
+          const path = `/tmp/harness/test/${nextId()}/file`;
+          const missing = yield* Effect.flip(Stream.runDrain(sandbox.read(path)));
+          assert.strictEqual(missing.reason._tag, "Refused");
+          // No bytes of a file that is not there are still not there.
+          const none = yield* Effect.flip(
+            Stream.runDrain(sandbox.read(path, { offset: 0, length: 0 })),
+          );
+          assert.strictEqual(none.reason._tag, "Refused");
+          yield* sandbox.writeFile(path, "first");
+          assert.deepStrictEqual(
+            yield* Stream.mkUint8Array(sandbox.read(path, { offset: 2, length: 0 })),
+            new Uint8Array(0),
+          );
+          for (const range of [{ offset: -1 }, { offset: 0.5 }, { offset: 0, length: -2 }]) {
+            const refused = yield* Effect.flip(Stream.runDrain(sandbox.read(path, range)));
+            assert.strictEqual(refused.reason._tag, "Refused");
+          }
+          const broken = Stream.concat(
+            Stream.succeed(new Uint8Array(2 * 1024 * 1024)),
+            Stream.fail("the source broke" as const),
+          );
+          assert.strictEqual(yield* Effect.flip(sandbox.write(path, broken)), "the source broke");
+          assert.deepStrictEqual(
+            Option.map(yield* sandbox.readFile(path), (bytes) => new TextDecoder().decode(bytes)),
+            Option.some("first"),
+          );
+        }),
     );
 
     it.live("runs a process and keeps its output and exit code", () =>
@@ -168,6 +246,21 @@ contract("the memory sandbox", memory);
 contract("a machine with a shell", local());
 
 describe("Posix", () => {
+  it.live("writes no file where a directory is, and leaves nothing beside it", () =>
+    Effect.gen(function* () {
+      const sandbox = yield* local();
+      const directory = `/tmp/harness/test/${nextId()}`;
+      yield* sandbox.writeFile(`${directory}/taken/inside`, "kept");
+      const content = Stream.succeed(new Uint8Array(3));
+      const streamed = yield* Effect.flip(sandbox.write(`${directory}/taken`, content));
+      assert.include(streamed.message, "it is a directory");
+      const whole = yield* Effect.flip(sandbox.writeFile(`${directory}/taken`, "text"));
+      assert.include(whole.message, "it is a directory");
+      const listed = yield* sandbox.exec(`ls -A ${directory} ${directory}/taken`);
+      assert.strictEqual(listed.stdout, `${directory}:\ntaken\n\n${directory}/taken:\ninside\n`);
+    }),
+  );
+
   it.live("adds search paths before the image's own, and runs in its directory by default", () =>
     Effect.gen(function* () {
       const sandbox = yield* local({ PATH: `/image/bin:${process.env["PATH"]}`, PYTHONPATH: "" });

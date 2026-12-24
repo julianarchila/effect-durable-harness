@@ -303,6 +303,7 @@
       "version": "0.4.0",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
+        "@effect-durable-harness/files": "workspace:*",
       },
       "devDependencies": {
         "@effect/vitest": "catalog:",

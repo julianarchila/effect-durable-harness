@@ -212,7 +212,7 @@
     },
     "packages/files": {
       "name": "@effect-durable-harness/files",
-      "version": "0.4.0",
+      "version": "0.0.0",
       "dependencies": {
         "@effect-durable-harness/core": "workspace:*",
       },

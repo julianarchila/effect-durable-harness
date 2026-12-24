@@ -1,6 +1,6 @@
 /**
  * The example's Worker: serves `ExampleApi`. Bridge requests reach it only from containers, through their object's
- * interception, and `CloudflareSandbox.forward` hands each to that object.
+ * interception, and `CloudflareSandbox.serve` hands each to that object.
  */
 import { compatibility } from "@effect-durable-harness/cloudflare";
 import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
@@ -10,6 +10,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
+import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ExampleApi } from "./protocol.ts";
@@ -40,6 +41,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
         .handle("status", ({ params }) =>
           sessions.getByName(params.name).status().pipe(Effect.orDie),
         )
+        .handle("abort", ({ params }) => sessions.getByName(params.name).abort().pipe(Effect.orDie))
         .handle("destroy", ({ params }) =>
           sessions.getByName(params.name).destroy().pipe(Effect.orDie),
         )
@@ -51,15 +53,16 @@ export default class Api extends Cloudflare.Worker<Api>()(
         ),
     );
 
-    const BridgeLive = HttpApiBuilder.group(ExampleApi, "sandboxBridge", (handlers) =>
-      handlers.handle("call", CloudflareSandbox.forward(sessions)),
+    const bridge = yield* CloudflareSandbox.serve(sessions);
+    const api = yield* HttpApiBuilder.layer(ExampleApi).pipe(
+      Layer.provide(SessionsLive),
+      Layer.provide([Etag.layer, HttpPlatformStub, Path.layer]),
+      HttpRouter.toHttpEffect,
     );
 
     return {
-      fetch: HttpApiBuilder.layer(ExampleApi).pipe(
-        Layer.provide([SessionsLive, BridgeLive]),
-        Layer.provide([Etag.layer, HttpPlatformStub, Path.layer]),
-        HttpRouter.toHttpEffect,
+      fetch: Effect.flatMap(HttpServerRequest, (request) =>
+        CloudflareSandbox.isBridgeRequest(request) ? bridge : api,
       ),
     };
   }).pipe(Effect.provide(SandboxSessionLive)),

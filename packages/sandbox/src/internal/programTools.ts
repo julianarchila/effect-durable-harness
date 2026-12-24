@@ -4,6 +4,7 @@
  * client is the same for every agent: the harness validates the arguments.
  */
 import type * as AgentTool from "@effect-durable-harness/core/AgentTool";
+import * as Hash from "effect/Hash";
 import * as Schema from "effect/Schema";
 import { signatureOf } from "./signatures.ts";
 
@@ -11,6 +12,16 @@ export interface ProgramTools {
   readonly names: ReadonlySet<string>;
   /** Each tool's signature, by name. */
   readonly signatures: Readonly<Record<string, string>>;
+  /** Where the client lives in the sandbox: its own for each list, as agents with other tools share the sandbox. */
+  readonly directory: string;
+  /** The client, with the signatures: written before each run. */
+  readonly files: ReadonlyArray<ClientFile>;
+}
+
+export interface ClientFile {
+  readonly path: string;
+  readonly content: string;
+  readonly executable?: boolean;
 }
 
 /** Checks and fixes the list. Dies on a duplicate name or a tool programs cannot call: broken setup. */
@@ -35,7 +46,18 @@ export const tools = (list: ReadonlyArray<AgentTool.Any>): ProgramTools => {
       }),
     );
   }
-  return { names: new Set(signatures.keys()), signatures: Object.fromEntries(signatures) };
+  const known = JSON.stringify(Object.fromEntries(signatures));
+  const directory = `/tmp/harness/sdk/${(Hash.string(known) >>> 0).toString(16)}`;
+  return {
+    names: new Set(signatures.keys()),
+    signatures: Object.fromEntries(signatures),
+    directory,
+    files: [
+      { path: `${directory}/signatures.json`, content: known },
+      { path: `${directory}/harness_tools.py`, content: PYTHON_CLIENT },
+      { path: `${directory}/call-tool`, content: CALL_TOOL, executable: true },
+    ],
+  };
 };
 
 const documentOf = (schema: Schema.Top): Schema.JsonObject => {
@@ -43,22 +65,6 @@ const documentOf = (schema: Schema.Top): Schema.JsonObject => {
   // SAFETY: a generated JSON Schema document is JSON.
   return { ...document.schema, $defs: document.definitions } as Schema.JsonObject;
 };
-
-/** Where the client lives in the sandbox. */
-export const SDK_DIR = "/tmp/harness/sdk";
-
-/** The client's files, with the signatures of `tools`: written before each run, idempotently. */
-export const sdkFiles = (
-  tools: ProgramTools,
-): ReadonlyArray<{
-  readonly path: string;
-  readonly content: string;
-  readonly executable?: boolean;
-}> => [
-  { path: `${SDK_DIR}/signatures.json`, content: JSON.stringify(tools.signatures) },
-  { path: `${SDK_DIR}/harness_tools.py`, content: PYTHON_CLIENT },
-  { path: `${SDK_DIR}/call-tool`, content: CALL_TOOL, executable: true },
-];
 
 const CALL_TOOL = String.raw`#!/usr/bin/env python3
 """call-tool <tool> '<json args>': prints the tool's value as JSON; on failure prints the error, exits 1.
@@ -117,10 +123,12 @@ def _next_seq():
 
 def _refusal(error, tool):
     # Only the bridge's own error is an answer. Anything else (a reset that cut the call, a deploy in progress)
-    # never got one, and the call's key makes a retry safe.
+    # never got one, and the call's key makes a retry safe. None for those, "" for a tool that still runs.
     try:
         body = json.loads(error.read())
-        if error.code != 504 and body["_tag"].startswith("Bridge"):
+        if body["_tag"] == "BridgeTimedOut":
+            return ""
+        if body["_tag"].startswith("Bridge"):
             return body["message"] + _hint(tool, body["_tag"])
     except (ValueError, KeyError, TypeError, AttributeError, OSError, http.client.HTTPException):
         pass
@@ -140,7 +148,10 @@ def call(tool, args):
         raise ToolError(f"{tool}: name the arguments.{_hint(tool, 'BridgeInvalid')}")
     body = json.dumps({"_tag": "Call", "tool": tool, "args": args}).encode()
     seq = _next_seq()
-    for attempt in range(8):
+    attempt = 0
+    # The harness that has no result yet is there: a tool that waits for a person takes as long as they do, and the
+    # bridge refuses the call once the one that started this program ends. Only silence uses up the attempts.
+    while attempt < 8:
         req = urllib.request.Request(
             f"{_BRIDGE}/c{seq}",
             data=body,
@@ -151,11 +162,15 @@ def call(tool, args):
                 return json.loads(res.read())["ok"]
         except urllib.error.HTTPError as e:
             message = _refusal(e, tool)
-            if message is not None:
+            if message:
                 raise ToolError(message) from None
+            if message == "":
+                attempt = 0
+                continue
         except (OSError, http.client.HTTPException):
             pass
         time.sleep(min(2 ** attempt, 30))
+        attempt += 1
     raise ToolError(f"{tool}: the harness did not answer")
 
 

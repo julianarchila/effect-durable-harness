@@ -3,13 +3,17 @@ import * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Extension from "@effect-durable-harness/core/Extension";
 import type { TaskId } from "@effect-durable-harness/core/Ids";
 import * as Deferred from "effect/Deferred";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Signal from "@effect-durable-harness/core/Signal";
 import * as Bridge from "../src/Bridge.ts";
 import * as Memory from "../src/Memory.ts";
-import { destroyAll } from "../src/Sandbox.ts";
+import * as Sandbox from "../src/Sandbox.ts";
+import { SandboxProvider, type Handle } from "../src/SandboxProvider.ts";
 import * as Tools from "../src/Tools.ts";
 import {
   SecretLive,
@@ -149,7 +153,7 @@ const programs = (gate: Deferred.Deferred<void>) =>
     many: (process) =>
       Effect.gen(function* () {
         const pages = Array.from({ length: 40 }, (_, index) => index + 1);
-        // All in flight at once: more than the 16 keys the run used to listen on.
+        // All in flight at once.
         const results = yield* Effect.forEach(
           pages,
           (page) => process.callTool("get_readings", { sensor: "t1", page }),
@@ -173,6 +177,10 @@ const interpreter =
     if (process.command.startsWith("echo ")) {
       return Effect.as(process.print(`${process.command.slice(5)}\n`), 0);
     }
+    if (process.command.startsWith("read ")) {
+      const file = Option.getOrElse(process.readFile(process.command.slice(5)), () => "none");
+      return Effect.as(process.print(file), 0);
+    }
     if (process.command === "exit 3") return Effect.succeed(3);
     if (process.command === "long") {
       const lines = Array.from({ length: 5_000 }, (_, index) => `line ${index}\n`);
@@ -185,7 +193,14 @@ const interpreter =
       : program(process);
   };
 
-const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
+interface FixtureOptions {
+  readonly checkAfterMs?: number;
+  readonly maxOutputBytes?: number;
+  /** Changes what the sandboxes' handles do, to stall or count an operation. */
+  readonly around?: (handle: Handle) => Partial<Handle>;
+}
+
+const fixture = (options: FixtureOptions = {}) =>
   Effect.gen(function* () {
     runs = {};
     const gate = yield* Deferred.make<void>();
@@ -193,6 +208,7 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
     const sandbox = Tools.extension({
       tools: [GetReadings, SaveNote, Approve, Broken],
       checkAfter: options.checkAfterMs ?? 60_000,
+      maxOutputBytes: options.maxOutputBytes,
     });
     const hidden = Extension.make("hidden", { tools: [Hidden] });
     const model = scriptedModel({
@@ -206,14 +222,21 @@ const fixture = (options: { readonly checkAfterMs?: number } = {}) =>
       many: { tool: "bash", args: { command: "program many" } },
       approval: { tool: "bash", args: { command: "program approval" } },
       hang: { tool: "bash", args: { command: "program hang" } },
+      read: { tool: "bash", args: { command: "read /note" } },
     });
     const store = yield* storage;
+    const inner = Context.get(yield* Layer.build(sandboxes.layer), SandboxProvider);
+    const provider = Layer.succeed(SandboxProvider, {
+      ...inner,
+      connect: (ref) =>
+        Effect.map(inner.connect(ref), (handle) => ({ ...handle, ...options.around?.(handle) })),
+    });
     const openHarness = Effect.gen(function* () {
-      const opened = yield* open(store, model, [sandbox, hidden], sandboxes.layer);
+      const opened = yield* open(store, model, [sandbox, hidden], provider);
       sandboxes.connect(opened.serve);
       return opened;
     });
-    return { gate, sandboxes, openHarness };
+    return { gate, sandboxes, provider: inner, openHarness };
   });
 
 /** The `core.tool` task of the conversation's one model-issued call. */
@@ -224,27 +247,45 @@ const toolTask = (opened: Effect.Success<ReturnType<typeof open>>) =>
     return task?.record.id;
   });
 
+/** Whether a tool call sleeps: a run that waits for its process. */
+const parked = (opened: Effect.Success<ReturnType<typeof open>>) =>
+  Effect.map(opened.harness.inspect, (inspection) =>
+    inspection.tasks.some(
+      (task) => task.record.kind === "core.tool" && task.state.kind === "sleeping",
+    ),
+  );
+
+/** A `spawn` whose caller never hears back, as one cut off by a crash or an abort. */
+const stalled = (spawned: Deferred.Deferred<string>) => (handle: Handle) => ({
+  spawn: (options: Parameters<Handle["spawn"]>[0]) =>
+    Effect.gen(function* () {
+      yield* handle.spawn(options);
+      // The first caller waits for ever; one that comes later gets its answer.
+      if (yield* Deferred.succeed(spawned, options.id)) return yield* Effect.never;
+    }),
+});
+
 describe("Sandbox", () => {
-  it.live(
-    "runs a shell command in the conversation's sandbox, made once and kept in its document",
-    () =>
-      Effect.gen(function* () {
-        const { sandboxes, openHarness } = yield* fixture();
-        const opened = yield* openHarness;
-        for (const input of ["bash", "fail"]) {
-          const submission = yield* opened.root.submit({ type: "input", content: input });
-          yield* submission.await.pipe(Effect.timeout("5 seconds"));
-        }
-        const [ok, failed] = yield* toolResults(opened.root);
-        assert.strictEqual(textOf(ok), "hello\n\n[exit code 0]");
-        assert.isFalse(ok!.isError);
-        assert.include(textOf(failed), "[exit code 3]");
-        assert.isTrue(failed!.isError);
-        assert.strictEqual(sandboxes.made(), 1);
-        const doc = yield* opened.harness.conversation(opened.root.id);
-        assert.isTrue(Option.isSome(doc));
-        yield* opened.close;
-      }),
+  it.live("runs a shell command in the Session's sandbox, made once for every conversation", () =>
+    Effect.gen(function* () {
+      const { sandboxes, openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      for (const input of ["bash", "fail"]) {
+        const submission = yield* opened.root.submit({ type: "input", content: input });
+        yield* submission.await.pipe(Effect.timeout("5 seconds"));
+      }
+      const [entry] = yield* Stream.runCollect(opened.root.entries());
+      const fork = yield* opened.root.fork(entry!.id, { ownership: { kind: "ownerless" } });
+      const submission = yield* fork.submit({ type: "input", content: "bash" });
+      yield* submission.await.pipe(Effect.timeout("5 seconds"));
+      const [ok, failed] = yield* toolResults(opened.root);
+      assert.strictEqual(textOf(ok), "hello\n\n[exit code 0]");
+      assert.isFalse(ok!.isError);
+      assert.include(textOf(failed), "[exit code 3]");
+      assert.isTrue(failed!.isError);
+      assert.strictEqual(sandboxes.made(), 1);
+      yield* opened.close;
+    }),
   );
 
   it.live("gives a program's tool calls to the harness as nested calls, each run once", () =>
@@ -377,10 +418,16 @@ describe("Sandbox", () => {
 
   it.live("checks on a running process each time its watchdog fires, and keeps waiting", () =>
     Effect.gen(function* () {
-      const { gate, openHarness } = yield* fixture({ checkAfterMs: 100 });
+      let checks = 0;
+      const { gate, openHarness } = yield* fixture({
+        checkAfterMs: 10,
+        around: (handle) => ({
+          status: (id) => Effect.suspend(() => (checks++, handle.status(id))),
+        }),
+      });
       const opened = yield* openHarness;
       const submission = yield* opened.root.submit({ type: "input", content: "gated" });
-      yield* Effect.sleep("450 millis");
+      yield* waitFor(Effect.sync(() => checks >= 3));
       yield* Deferred.succeed(gate, undefined);
       yield* submission.await.pipe(Effect.timeout("5 seconds"));
       const [result] = yield* toolResults(opened.root);
@@ -389,7 +436,89 @@ describe("Sandbox", () => {
       yield* opened.close;
     }),
   );
-  it.live("admits more tool calls in flight than the run once listened for, each run once", () =>
+
+  it.live("an abort ends the process, while it starts and once the call waits for it", () =>
+    Effect.gen(function* () {
+      for (const starting of [true, false]) {
+        const spawned = yield* Deferred.make<string>();
+        const ids: Array<string> = [];
+        const { provider, openHarness } = yield* fixture({
+          around: starting
+            ? stalled(spawned)
+            : (handle) => ({
+                spawn: (options) =>
+                  Effect.tap(handle.spawn(options), () => Deferred.succeed(spawned, options.id)),
+              }),
+        });
+        const opened = yield* openHarness;
+        yield* opened.root.submit({ type: "input", content: "hang" });
+        ids.push(yield* Deferred.await(spawned));
+        if (!starting) yield* waitFor(parked(opened));
+        yield* opened.root.abort().pipe(Effect.timeout("5 seconds"));
+        const sandbox = yield* Effect.flatMap(provider.ensure("session"), provider.connect);
+        assert.deepStrictEqual(yield* sandbox.status(ids[0]!), { _tag: "Exited", exitCode: -1 });
+        yield* opened.close;
+      }
+    }),
+  );
+
+  it.live("a crash right after the process started does not start it again", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<string>();
+      const { gate, sandboxes, openHarness } = yield* fixture({ around: stalled(spawned) });
+      const first = yield* openHarness;
+      yield* first.root.submit({ type: "input", content: "gated" });
+      const id = yield* Deferred.await(spawned);
+      sandboxes.connect(undefined);
+      yield* first.close;
+
+      const second = yield* openHarness;
+      yield* Deferred.succeed(gate, undefined);
+      yield* second.harness.awaitIdle.pipe(Effect.timeout("5 seconds"));
+      const [result] = yield* toolResults(second.root);
+      assert.include(textOf(result), "[exit code 0]");
+      assert.strictEqual(sandboxes.spawns(id), 1);
+      assert.deepStrictEqual(runs, { get_readings: 1, save_note: 1 });
+      yield* second.close;
+    }),
+  );
+
+  it.live("makes another sandbox when the provider no longer has the stored one", () =>
+    Effect.gen(function* () {
+      const { sandboxes, provider, openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      const run = Effect.gen(function* () {
+        const submission = yield* opened.root.submit({ type: "input", content: "bash" });
+        yield* submission.await.pipe(Effect.timeout("5 seconds"));
+      });
+      yield* run;
+      yield* Effect.flatMap(provider.ensure("session"), provider.destroy);
+      assert.strictEqual(sandboxes.made(), 0);
+      yield* run;
+      const [, result] = yield* toolResults(opened.root);
+      assert.strictEqual(textOf(result), "hello\n\n[exit code 0]");
+      yield* opened.close;
+    }),
+  );
+
+  it.live("the Session's host reaches the sandbox the commands run in", () =>
+    Effect.gen(function* () {
+      const { sandboxes, openHarness } = yield* fixture();
+      const opened = yield* openHarness;
+      const sandbox = yield* Sandbox.forSession.pipe(
+        Effect.provide(sandboxes.layer),
+        Effect.provideContext(opened.context),
+      );
+      yield* sandbox.writeFile("/note", "from the host");
+      const submission = yield* opened.root.submit({ type: "input", content: "read" });
+      yield* submission.await.pipe(Effect.timeout("5 seconds"));
+      const [result] = yield* toolResults(opened.root);
+      assert.strictEqual(textOf(result), "from the host\n[exit code 0]");
+      yield* opened.close;
+    }),
+  );
+
+  it.live("admits many tool calls in flight, each run once", () =>
     Effect.gen(function* () {
       const { openHarness } = yield* fixture();
       const opened = yield* openHarness;
@@ -432,14 +561,14 @@ describe("Sandbox", () => {
       }),
   );
 
-  it.live("destroyAll destroys the sandboxes the conversations made, and can be repeated", () =>
+  it.live("destroy deletes the sandbox, and can be repeated", () =>
     Effect.gen(function* () {
       const { sandboxes, openHarness } = yield* fixture();
       const opened = yield* openHarness;
       const submission = yield* opened.root.submit({ type: "input", content: "sum" });
       yield* submission.await.pipe(Effect.timeout("5 seconds"));
       assert.strictEqual(sandboxes.made(), 1);
-      const destroy = destroyAll.pipe(
+      const destroy = Sandbox.destroy.pipe(
         Effect.provide(sandboxes.layer),
         Effect.provideContext(opened.context),
       );
@@ -450,15 +579,24 @@ describe("Sandbox", () => {
     }),
   );
 
-  it.live("a long output keeps its end and the exit code", () =>
-    Effect.gen(function* () {
-      const { openHarness } = yield* fixture();
-      const opened = yield* openHarness;
-      const submission = yield* opened.root.submit({ type: "input", content: "long" });
-      yield* submission.await.pipe(Effect.timeout("5 seconds"));
-      const [result] = yield* toolResults(opened.root);
-      assert.match(textOf(result), /line 4999\n\n\[exit code 7\]/u);
-      yield* opened.close;
-    }),
+  it.live(
+    "a long output keeps its end and the exit code, and tells the model all it left out",
+    () =>
+      Effect.gen(function* () {
+        const { openHarness } = yield* fixture({ maxOutputBytes: 1_000 });
+        const opened = yield* openHarness;
+        const submission = yield* opened.root.submit({ type: "input", content: "long" });
+        yield* submission.await.pipe(Effect.timeout("5 seconds"));
+        const [result] = yield* toolResults(opened.root);
+        const text = textOf(result);
+        assert.match(text, /line 4999\n\n\[exit code 7\]/u);
+        const [, lines, bytes] = /truncated to its end: (\d+) lines, (\d+) bytes dropped/u.exec(
+          text,
+        )!;
+        const kept = text.slice(text.indexOf("line "), text.indexOf("[exit code 7]"));
+        assert.strictEqual(Number(lines) + kept.trim().split("\n").length, 5_000);
+        assert.isAbove(Number(bytes), 47_000);
+        yield* opened.close;
+      }),
   );
 });

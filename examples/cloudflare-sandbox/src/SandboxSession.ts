@@ -4,7 +4,8 @@
  */
 import * as Host from "@effect-durable-harness/cloudflare/Host";
 import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
-import { SandboxError, destroyAll } from "@effect-durable-harness/sandbox/Sandbox";
+import * as Sandbox from "@effect-durable-harness/sandbox/Sandbox";
+import { SandboxError } from "@effect-durable-harness/sandbox/SandboxProvider";
 import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
@@ -29,6 +30,8 @@ export interface SandboxSessionMethods {
   readonly bridge: (
     request: Bridge.BridgeRequest,
   ) => Effect.Effect<Bridge.BridgeOk, Bridge.BridgeError>;
+  /** Ends the conversation's work, the running command included. */
+  readonly abort: () => Effect.Effect<void>;
   /** Deletes the Session, its container included. */
   readonly destroy: () => Effect.Effect<void, Host.AgentError | SandboxError>;
   /** Resets the object, as an eviction does. */
@@ -65,7 +68,8 @@ export const SandboxSessionLive = SandboxSession.make(
           ),
         status: () => statusOf(host.harness, host.session, root),
         bridge: (request) => Bridge.serve(request).pipe(Effect.provideContext(host.context)),
-        destroy: () => host.destroy(destroyAll),
+        abort: () => Effect.orDie(root.abort()),
+        destroy: () => host.destroy(Sandbox.destroy),
         crash: () => host.abort("example: crash"),
       });
     });

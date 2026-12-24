@@ -17,6 +17,7 @@ effect-durable-harness is an Effect-native and Alchemy-native framework for dura
 - `packages/host`: the engine-neutral Durable Object host and the browser client. Tested over `TestEngine`.
 - `packages/cloudflare`: the host on Cloudflare. Its workerd suite runs in the gates.
 - `packages/rivet` (experimental): the host on Rivet. `test:rivet` runs on a local Docker swarm, outside the gates.
+- `packages/sandbox` and `packages/sandbox-cloudflare` (private): a sandbox for a Session's tools, and its provider on Cloudflare Containers. The adapter is tested in `examples/cloudflare-sandbox`, with Docker.
 - `packages/opencode`: the `Models` service on `@opencode/ai`.
 - `examples/*`: Cloudflare and Rivet apps. Their tests run in the gates with a fake model.
 - `tools/oxlint`: lint rules.

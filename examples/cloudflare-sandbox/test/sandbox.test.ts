@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import type { SessionStatus } from "../src/protocol.ts";
 import { readings } from "../src/sensors.ts";
-import { crash, destroySession, eventually, status, submit } from "./support.ts";
+import { abort, crash, destroySession, eventually, status, submit } from "./support.ts";
 
 /**
  * The sandbox on a Cloudflare Container (local workerd + Docker by default; `ALCHEMY_TEST_DEV=0` deploys): `bash`
@@ -155,6 +155,37 @@ test(
     yield* submit(url, name, "bash:echo before; kill -9 0");
     const current = yield* eventually(url, name, settled(1));
     expect(current.results[0]?.text).toBe("before\n\n[exit code -1]");
+  }),
+  { timeout: 300_000 },
+);
+
+test(
+  "aborting a call ends its command, while it starts and once it runs",
+  Effect.gen(function* () {
+    const { url } = yield* stack;
+    const name = sessionName("abort");
+    // The container is up, so the first abort meets the command and not the container's start.
+    yield* submit(url, name, "bash:true");
+    yield* eventually(url, name, settled(1));
+    yield* submit(url, name, "bash:sleep 301");
+    yield* eventually(
+      url,
+      name,
+      (current) => current.tasks.some((task) => task.kind === "core.tool"),
+      { every: "50 millis" },
+    );
+    yield* abort(url, name);
+    yield* submit(url, name, "bash:sleep 302");
+    yield* eventually(url, name, (current) =>
+      current.tasks.some((task) => task.kind === "core.tool" && task.state === "sleeping"),
+    );
+    yield* Effect.sleep("2 seconds");
+    yield* abort(url, name);
+    // A first look finds the second command if nothing ended it; `[3]` keeps the look from finding itself.
+    yield* submit(url, name, "bash:sleep 1; pgrep -f 'sleep [3]0' || echo none");
+    const current = yield* eventually(url, name, settled(4));
+    expect(current.results.slice(1, 3).map((result) => result.isError)).toEqual([true, true]);
+    expect(current.results[3]?.text).toBe("none\n\n[exit code 0]");
   }),
   { timeout: 300_000 },
 );

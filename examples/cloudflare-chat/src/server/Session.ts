@@ -12,7 +12,8 @@
 import * as AgentTraces from "@effect-durable-harness/cloudflare/AgentTraces";
 import * as Host from "@effect-durable-harness/cloudflare/Host";
 import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
-import { SandboxError, destroyAll, forConversation } from "@effect-durable-harness/sandbox/Sandbox";
+import * as Sandbox from "@effect-durable-harness/sandbox/Sandbox";
+import { SandboxError } from "@effect-durable-harness/sandbox/SandboxProvider";
 import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as Telemetry from "@effect-durable-harness/core/Telemetry";
 import * as Cloudflare from "@alchemy.run/cloudflare";
@@ -20,7 +21,6 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { type FileInfo, FILES_DIR, type Invoice } from "../protocol.ts";
 import { ChatModel } from "./agent/chat.ts";
 import { ChatLive } from "./agent/chat.live.ts";
@@ -75,12 +75,7 @@ export const SessionLive = Session.make(
     return Effect.gen(function* () {
       const host = yield* agent.start;
       const chat = yield* sessionMethods(host, model);
-      const root = yield* host.harness.ensureRoot().pipe(Effect.orDie);
-      // The session has one container, whichever conversation asks for it.
-      const sandbox = forConversation(root.id).pipe(
-        Effect.catchIf((error) => !Schema.is(SandboxError)(error), Effect.die),
-        Effect.provideContext(host.context),
-      );
+      const sandbox = Effect.provideContext(Sandbox.forSession, host.context);
       return host.methods<OfficeSessionMethods>({
         ...chat,
         bridge: (request) => Bridge.serve(request).pipe(Effect.provideContext(host.context)),
@@ -105,7 +100,7 @@ export const SessionLive = Session.make(
               Effect.map(Option.match({ onNone: () => [], onSome: (doc) => doc.invoices })),
               Effect.orDie,
             ),
-        destroy: () => host.destroy(destroyAll),
+        destroy: () => host.destroy(Sandbox.destroy),
       });
     });
   }),

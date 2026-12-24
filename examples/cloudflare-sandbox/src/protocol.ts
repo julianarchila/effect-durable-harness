@@ -1,8 +1,7 @@
 /**
- * The example's HTTP API: what clients call (`sessions`) and what containers call (the adapter's `BridgeRoutes`).
+ * The example's HTTP API.
  * The Worker serves it (`Api.ts`) and the tests call it with `HttpApiClient`.
  */
-import { BridgeRoutes } from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -54,6 +53,11 @@ export class Sessions extends HttpApiGroup.make("sessions")
     }),
   )
   .add(
+    HttpApiEndpoint.post("abort", "/session/:name/abort", {
+      params: SessionParams,
+    }),
+  )
+  .add(
     HttpApiEndpoint.delete("destroy", "/session/:name", {
       params: SessionParams,
     }),
@@ -64,4 +68,4 @@ export class Sessions extends HttpApiGroup.make("sessions")
     }),
   ) {}
 
-export class ExampleApi extends HttpApi.make("SandboxExample").add(Sessions).add(BridgeRoutes) {}
+export class ExampleApi extends HttpApi.make("SandboxExample").add(Sessions) {}

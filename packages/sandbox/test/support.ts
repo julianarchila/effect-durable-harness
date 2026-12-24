@@ -19,7 +19,7 @@ import type * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Bridge from "../src/Bridge.ts";
-import type { SandboxProvider } from "../src/Sandbox.ts";
+import type { SandboxProvider } from "../src/SandboxProvider.ts";
 
 export const FAUX = { provider: "faux", modelId: "faux-1" } as const;
 

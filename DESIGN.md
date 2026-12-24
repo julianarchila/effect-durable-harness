@@ -21,11 +21,24 @@ Decisions about the kernel's semantics that a user of the library would notice, 
 
 The execution environment, code mode and sandboxes are packages built on the kernel's guarantees: the environment resolved per call, replay policy, a stable `callId` and keyed nested calls.
 
+## Sandbox
+
+`@effect-durable-harness/sandbox` runs commands and programs for a Session's tools. `@effect-durable-harness/sandbox-cloudflare` is its provider on Cloudflare Containers.
+
+- **One sandbox per Session.** Every conversation shares it, forks and subagents included. The reason: Cloudflare gives an object one container, and the same agent must not isolate its forks on one provider and mix them on another. A provider makes sandboxes by key, so letting the consumer choose the scope later changes no provider.
+- **Tools reach it through a service, not through `ToolContext.env`.** The environment is built per call and cannot commit; the sandbox's reference must be committed before its first use, or a crash would lose the machine. A service also puts the requirement in the tool's type.
+- **A command is a parked call.** The process outlives the invocation, starts at most once per call (the sandbox claims its id), and wakes the call with a signal. A check at `wakeAt` covers an exit that never arrives.
+- **The call parks before it starts the process.** The kernel runs `cancel` only for a call that has parked, so a process started in the first run would survive an abort. Killing one that has not started claims its id, so a start cut off halfway finds it taken.
+- **A program's tool calls are nested calls of the command** (`ToolContext.admit`), so hooks, approvals and the transcript see them as any other. The token a program holds only authenticates it: what it may call was committed at admission. A tool that waits keeps the program's request open, and so the object in memory: a person's approval inside a program is billed for as long as they take.
+- **One Python client for every tool.** The model gets signatures as text and the Harness validates the arguments, so nothing is generated per agent.
+- **A provider implements one operation**, running a program to its end (`Posix.handle`), and shares the rest: files, processes, their output and their exit.
+
 ## Host
 
 The host runs a Session in a Durable Object instead of a long-lived process.
 
 - Wakeups use the object's alarm, armed before the commit that leaves a live task. While there is active work, a 30 s keep-alive alarm runs and the instance is held in memory (`Engine.keepAwake`), and it is billed for that time. Long waits belong in parked tools (`AgentTool.wait`, `AgentTool.sleep`) or `sleepUntil`, which hold no invocation.
+- When the work ends and the Session only sleeps, an alarm that comes before its deadline stays, and the deadline is set when it fires: at most one early wake. The reason: on Cloudflare a commit that brings the alarm forward waits for the alarm service, about 80 ms, which each tool call of a sandbox's program paid.
 - A fallback alarm is armed before the Harness opens, so an instance whose start fails starts again. The object aborts itself when the Harness closes with a storage failure.
 - **Deleting a Session is the host's** (`Instance.destroy`): it aborts all work, runs the caller's `release` for what the Session holds elsewhere (a sandbox), closes the Session and erases the object's storage last. The reason: the references to outside resources live in that storage, so erasing it first would leak them after a crash; this order makes a repeated call finish the job. The kernel has no delete, as it does not own its storage. What to release is composed by the application, not registered by extensions: one consumer needs it so far.
 - Create and fork commands keep a receipt per request ID, in the same commit.

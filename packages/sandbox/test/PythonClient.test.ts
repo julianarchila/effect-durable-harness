@@ -48,7 +48,7 @@ const runWith = (replies: ReadonlyArray<Reply>, python = `call("t", {})`) =>
     yield* Effect.addFinalizer(() => Effect.sync(() => server.close()));
     const directory = mkdtempSync(join(tmpdir(), "harness-tools-"));
     yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(directory, { recursive: true })));
-    for (const file of ProgramTools.sdkFiles(ProgramTools.tools([GetIssue]))) {
+    for (const file of ProgramTools.tools([GetIssue]).files) {
       writeFileSync(join(directory, basename(file.path)), file.content, { mode: 0o755 });
     }
     const program = `import time
@@ -91,6 +91,21 @@ describe("the Python client", () => {
       ]);
       assert.strictEqual(output, "ok 42");
       assert.deepStrictEqual(paths, ["/c1", "/c1", "/c1", "/c1", "/c1"]);
+    }),
+  );
+
+  it.live("waits for a tool that takes long, however many times the bridge has no result yet", () =>
+    Effect.gen(function* () {
+      const waiting = { status: 504, body: '{"_tag":"BridgeTimedOut","message":"slow"}' };
+      const { output, paths } = yield* runWith([
+        ...Array.from({ length: 20 }, () => waiting),
+        { status: 200, body: '{"ok":"approved"}' },
+      ]);
+      assert.strictEqual(output, "ok approved");
+      assert.strictEqual(paths.length, 21);
+      const silent = yield* runWith(Array.from({ length: 20 }, () => ({ status: 504 })));
+      assert.strictEqual(silent.output, "error t: the harness did not answer");
+      assert.strictEqual(silent.paths.length, 8);
     }),
   );
 

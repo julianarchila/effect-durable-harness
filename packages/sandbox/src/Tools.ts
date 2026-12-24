@@ -1,20 +1,23 @@
 /**
- * The sandbox's tools. `extension` is the usual entry: a `bash` tool over the conversation's sandbox and the tools
- * its programs may call. `bash` is its part, for an agent that composes its own.
+ * The sandbox's tools. `extension` is the usual entry: a `bash` tool over the Session's sandbox and the tools its
+ * programs may call. `bash` is its part, for an agent that composes its own.
  *
- * A command is a durable run (`Run`). With program tools, the sandbox gets a client (`harness_tools` for Python,
+ * A command is a durable run: the call holds nothing while it waits, and survives restarts. With program tools, the sandbox gets a client (`harness_tools` for Python,
  * `call-tool` for the shell) whose calls reach those tools through the bridge.
  */
 import * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Extension from "@effect-durable-harness/core/Extension";
 import * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as Run from "./Run.ts";
-import { acquire } from "./Sandbox.ts";
 import * as ProgramTools from "./internal/programTools.ts";
+import * as Run from "./internal/run.ts";
 
-/** How a run waits and what it returns. */
+/**
+ * How a run waits and what it returns.
+ *
+ * @category models
+ * @since 0.0.0
+ */
 export interface RunOptions {
   /**
    * How long a run waits for its exit before it first checks on the process; each check that finds it running
@@ -25,7 +28,12 @@ export interface RunOptions {
   readonly maxOutputBytes?: number | undefined;
 }
 
-/** What programs reach, and how the model learns it. */
+/**
+ * What programs reach, and how the model learns it.
+ *
+ * @category models
+ * @since 0.0.0
+ */
 export interface ProgramOptions {
   /** Tools programs may call. None by default: no client is installed. */
   readonly tools?: ReadonlyArray<AgentTool.Any> | undefined;
@@ -36,6 +44,12 @@ export interface ProgramOptions {
   readonly catalog?: "description" | "discover" | undefined;
 }
 
+/**
+ * Options of `bash`.
+ *
+ * @category models
+ * @since 0.0.0
+ */
 export interface BashOptions extends RunOptions, ProgramOptions {
   /**
    * What the model should know of the machine, which only its image's author does: what is installed, whether it
@@ -44,13 +58,8 @@ export interface BashOptions extends RunOptions, ProgramOptions {
   readonly environment?: string | undefined;
 }
 
-const runOptions = (options: RunOptions) => ({
-  checkAfterMs: Duration.toMillis(options.checkAfter ?? "60 seconds"),
-  maxOutputBytes: options.maxOutputBytes ?? 50 * 1024,
-});
-
 const BASH =
-  "Run a shell command in this conversation's sandbox, a Linux machine. Its files stay between calls, but a machine " +
+  "Run a shell command in this session's sandbox, a Linux machine. Its files stay between calls, but a machine " +
   "left idle for long may be replaced by an empty one. The call waits for the command however long it takes.";
 
 const bridgeHelp = (tools: ProgramTools.ProgramTools, options: ProgramOptions) =>
@@ -66,28 +75,16 @@ const bridgeHelp = (tools: ProgramTools.ProgramTools, options: ProgramOptions) =
       : ["", "Tools:", ...Object.values(tools.signatures)]),
   ].join("\n");
 
-/** Writes the client into the sandbox: a first run's step, idempotent. */
-const installSdk = Effect.fnUntraced(function* (
-  call: AgentTool.Call,
-  tools: ProgramTools.ProgramTools,
-) {
-  const sandbox = yield* acquire(call);
-  yield* Effect.forEach(
-    ProgramTools.sdkFiles(tools),
-    (file) => sandbox.writeFile(file.path, file.content, { executable: file.executable }),
-    { concurrency: "unbounded", discard: true },
-  );
-});
-
-const SDK_ENV = {
-  PYTHONPATH: ProgramTools.SDK_DIR,
-  PATH: `${ProgramTools.SDK_DIR}:/usr/local/bin:/usr/bin:/bin`,
-};
-
-/** A shell command in the conversation's sandbox; with `tools`, it may call them. */
+/**
+ * A shell command in the Session's sandbox; with `tools`, it may call them.
+ *
+ * @category constructors
+ * @since 0.0.0
+ */
 export const bash = (options: BashOptions = {}) => {
-  const tools = options.tools === undefined ? undefined : ProgramTools.tools(options.tools);
-  const run = runOptions(options);
+  const tools = options.tools?.length ? ProgramTools.tools(options.tools) : undefined;
+  const checkAfterMs = Duration.toMillis(options.checkAfter ?? "60 seconds");
+  const maxOutputBytes = options.maxOutputBytes ?? 50 * 1024;
   const about = options.environment === undefined ? BASH : `${BASH}\n${options.environment}`;
   return AgentTool.make("bash", {
     description: tools === undefined ? about : about + bridgeHelp(tools, options),
@@ -101,24 +98,19 @@ export const bash = (options: BashOptions = {}) => {
     }),
     details: Run.RunDetails,
     replay: "safe",
-    outputLimits: { retain: "tail", maxBytes: run.maxOutputBytes },
-    execute: (args, call) =>
-      Effect.gen(function* () {
-        if (tools !== undefined && call.checkpoint === undefined) {
-          yield* installSdk(call, tools);
-        }
-        return yield* Run.run(call, {
-          ...run,
-          command: args.command,
-          cwd: args.cwd,
-          env: tools === undefined ? undefined : SDK_ENV,
-          tools: tools?.names ?? new Set(),
-        });
-      }),
+    outputLimits: { retain: "tail", maxBytes: maxOutputBytes },
+    execute: ({ command, cwd }, call) =>
+      Run.run(call, { command, cwd, tools, checkAfterMs, maxOutputBytes }),
     cancel: (_args, call) => Run.cancel(call),
   });
 };
 
+/**
+ * Options of `extension`.
+ *
+ * @category models
+ * @since 0.0.0
+ */
 export interface ExtensionOptions<Tools extends ReadonlyArray<AgentTool.Any>> extends BashOptions {
   /** Default `sandbox`. */
   readonly name?: string | undefined;
@@ -126,11 +118,13 @@ export interface ExtensionOptions<Tools extends ReadonlyArray<AgentTool.Any>> ex
   readonly tools?: Tools | undefined;
 }
 
-/** `bash` over the conversation's sandbox, and the tools its programs call. */
+/**
+ * `bash` over the Session's sandbox, and the tools its programs call.
+ *
+ * @category constructors
+ * @since 0.0.0
+ */
 export const extension = <const Tools extends ReadonlyArray<AgentTool.Any> = readonly []>(
   options: ExtensionOptions<Tools> = {},
-) => {
-  return Extension.make(options.name ?? "sandbox", {
-    tools: [bash(options), ...(options.tools ?? [])],
-  });
-};
+) =>
+  Extension.make(options.name ?? "sandbox", { tools: [bash(options), ...(options.tools ?? [])] });

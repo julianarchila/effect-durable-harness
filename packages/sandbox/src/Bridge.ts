@@ -13,8 +13,7 @@
  * refused.
  */
 import { Harness } from "@effect-durable-harness/core/Harness";
-import { TaskId } from "@effect-durable-harness/core/Ids";
-import * as Signal from "@effect-durable-harness/core/Signal";
+import type { TaskId } from "@effect-durable-harness/core/Ids";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { Base64Url } from "effect/encoding";
@@ -24,11 +23,22 @@ import type { NestedToolExecutionResult } from "@effect-durable-harness/core/Age
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { EXIT_KEY, ExitSignal } from "./internal/exit.ts";
 
-/** The path under the provider's `bridgeUrl` a process posts to: `<prefix>/<taskId>/<key>`. */
+/**
+ * The path under the provider's `bridgeUrl` a process posts to: `<prefix>/<taskId>/<key>`.
+ *
+ * @category wire
+ * @since 0.0.0
+ */
 export const PATH_PREFIX = "/__harness/bridge";
 
-/** What a process sends. */
+/**
+ * What a process sends.
+ *
+ * @category wire
+ * @since 0.0.0
+ */
 export const BridgeMessage = Schema.Union([
   Schema.TaggedStruct("Call", {
     tool: Schema.String,
@@ -38,17 +48,12 @@ export const BridgeMessage = Schema.Union([
 ]);
 export type BridgeMessage = typeof BridgeMessage.Type;
 
-/** The process ended: sent once, under `EXIT_KEY`, by the runner that started it. */
-export const ExitSignal = Signal.make("sandbox.exit", {
-  version: 1,
-  schema: Schema.Struct({ exitCode: Schema.Number }),
-});
-
-/** The key a process uses for its `seq`th tool call, and for its exit. */
-export const callKey = (seq: number): string => `c${seq}`;
-export const EXIT_KEY = "exit";
-
-/** Signs and checks bridge tokens: an HMAC of the call's task id. */
+/**
+ * Signs and checks bridge tokens: an HMAC of the call's task id.
+ *
+ * @category services
+ * @since 0.0.0
+ */
 export class BridgeSecret extends Context.Service<
   BridgeSecret,
   {
@@ -60,6 +65,12 @@ export class BridgeSecret extends Context.Service<
 /** What a token signs: the call's task id, under the bridge's own prefix. */
 const payload = (taskId: TaskId) => new TextEncoder().encode(`sandbox.bridge:${taskId}`);
 
+/**
+ * `BridgeSecret` from a secret the host keeps: the same one across restarts, or running processes are refused.
+ *
+ * @category layers
+ * @since 0.0.0
+ */
 export const layerSecret = (secret: Redacted.Redacted<string>): Layer.Layer<BridgeSecret> =>
   Layer.effect(
     BridgeSecret,
@@ -91,52 +102,89 @@ export const layerSecret = (secret: Redacted.Redacted<string>): Layer.Layer<Brid
     }),
   );
 
-/** The path parameters of a bridge request: `<PATH_PREFIX>/<taskId>/<key>`. */
-export const BridgeParams = Schema.Struct({ taskId: TaskId, key: Schema.String });
-
-/** The bridge's request headers: the token, as `Bearer <token>`. */
+/**
+ * The bridge's request headers: the token, as `Bearer <token>`.
+ *
+ * @category wire
+ * @since 0.0.0
+ */
 export const BridgeHeaders = Schema.Struct({ authorization: Schema.String });
 
-/** What a tool call answers: the tool's value; `null` for an exit. */
+/**
+ * What a tool call answers: the tool's value; `null` for an exit.
+ *
+ * @category wire
+ * @since 0.0.0
+ */
 export const BridgeOk = Schema.Struct({ ok: Schema.Json });
 export type BridgeOk = typeof BridgeOk.Type;
 
-/** The token is missing or does not sign this call's task. */
+/**
+ * The token is missing or does not sign this call's task.
+ *
+ * @category errors
+ * @since 0.0.0
+ */
 export class BridgeUnauthorized extends Schema.TaggedError<BridgeUnauthorized>()(
   "BridgeUnauthorized",
   { message: Schema.String },
   { httpApiStatus: 401 },
 ) {}
 
-/** The message does not fit its key, the call refused it, or the tool rejected its arguments. */
+/**
+ * The message does not fit its key, the call refused it, or the tool rejected its arguments.
+ *
+ * @category errors
+ * @since 0.0.0
+ */
 export class BridgeInvalid extends Schema.TaggedError<BridgeInvalid>()(
   "BridgeInvalid",
   { message: Schema.String },
   { httpApiStatus: 400 },
 ) {}
 
-/** The call that started the process has ended: its signals are refused. */
+/**
+ * The call that started the process has ended: its signals are refused.
+ *
+ * @category errors
+ * @since 0.0.0
+ */
 export class BridgeCallEnded extends Schema.TaggedError<BridgeCallEnded>()(
   "BridgeCallEnded",
   { message: Schema.String },
   { httpApiStatus: 410 },
 ) {}
 
-/** The tool ran and failed, or the process may not call it. */
+/**
+ * The tool ran and failed, or the process may not call it.
+ *
+ * @category errors
+ * @since 0.0.0
+ */
 export class BridgeToolFailed extends Schema.TaggedError<BridgeToolFailed>()(
   "BridgeToolFailed",
   { message: Schema.String },
   { httpApiStatus: 422 },
 ) {}
 
-/** No result in time: the process retries with the same key and gets the same call. */
+/**
+ * No result in time: the process retries with the same key and gets the same call.
+ *
+ * @category errors
+ * @since 0.0.0
+ */
 export class BridgeTimedOut extends Schema.TaggedError<BridgeTimedOut>()(
   "BridgeTimedOut",
   { message: Schema.String },
   { httpApiStatus: 504 },
 ) {}
 
-/** Every failure of `serve`, as an endpoint's `error` and an RPC boundary's `errors` list them. */
+/**
+ * Every failure of `serve`, as an endpoint's `error` and an RPC boundary's `errors` list them.
+ *
+ * @category errors
+ * @since 0.0.0
+ */
 export const errors = [
   BridgeUnauthorized,
   BridgeInvalid,
@@ -146,7 +194,12 @@ export const errors = [
 ] as const;
 export type BridgeError = InstanceType<(typeof errors)[number]>;
 
-/** One request from a sandbox, as the host decoded it. */
+/**
+ * One request from a sandbox, as the host decoded it.
+ *
+ * @category wire
+ * @since 0.0.0
+ */
 export interface BridgeRequest {
   readonly taskId: TaskId;
   readonly key: string;
@@ -158,6 +211,9 @@ export interface BridgeRequest {
 /**
  * Answers a sandbox's request: checks the token, then signals the exit, or admits the tool call and waits for its
  * result, at most `timeout`.
+ *
+ * @category constructors
+ * @since 0.0.0
  */
 export const serve = Effect.fn("Bridge.serve")(function* (
   request: BridgeRequest,

@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Exit from "effect/Exit";
@@ -25,6 +26,7 @@ import type { TaskId } from "@effect-durable-harness/core/Ids";
 import { EXIT_KEY } from "../internal/exit.ts";
 import {
   NotFound,
+  Refused,
   SandboxError,
   type ProcessStatus,
   type Sandbox,
@@ -56,6 +58,8 @@ export interface ProcessContext {
   readonly command: string;
   /** A file of the sandbox, as text. */
   readonly readFile: (path: string) => Option.Option<string>;
+  /** Writes a file of the sandbox. */
+  readonly writeFile: (path: string, content: string | Uint8Array) => Effect.Effect<void>;
   readonly print: (text: string) => Effect.Effect<void>;
   readonly callTool: (
     tool: string,
@@ -110,6 +114,14 @@ const readText = (state: SandboxState) => (path: string) =>
   Option.map(Option.fromUndefinedOr(state.files.get(path)), (bytes) =>
     new TextDecoder().decode(bytes),
   );
+
+const writeBytes = (state: SandboxState) => (path: string, content: string | Uint8Array) =>
+  Effect.sync(() => {
+    state.files.set(
+      path,
+      Predicate.isString(content) ? new TextEncoder().encode(content) : content,
+    );
+  });
 
 /** Kills every process and forgets its run. */
 const stopRuns = (state: SandboxState) =>
@@ -171,6 +183,7 @@ export const make = (
         const context: ProcessContext = {
           command,
           readFile: readText(state),
+          writeFile: writeBytes(state),
           print: (text) => Effect.sync(() => void (run.output += text)),
           callTool: (tool, args) =>
             send(taskId, `c${++seq}`, token, { _tag: "Call", tool, args }).pipe(
@@ -200,6 +213,7 @@ export const make = (
           const exitCode = yield* interpreter({
             command,
             readFile: readText(state),
+            writeFile: writeBytes(state),
             print: (text) => Effect.sync(() => void (stdout += text)),
             callTool: () => Effect.die(new Error("Only a spawned process reaches the bridge")),
           });
@@ -211,6 +225,41 @@ export const make = (
           const bytes = Predicate.isString(content) ? new TextEncoder().encode(content) : content;
           state.files.set(path, bytes);
         }),
+      read: (path, range) =>
+        Stream.suspend(() => {
+          const bytes = state.files.get(path);
+          if (bytes === undefined) {
+            return Stream.fail(
+              new SandboxError({
+                reason: new Refused({ message: `Cannot read ${path}: there is no such file` }),
+              }),
+            );
+          }
+          const offset = range?.offset ?? 0;
+          const end = range?.length === undefined ? bytes.length : offset + range.length;
+          if (![offset, end].every((count) => Number.isSafeInteger(count) && count >= 0)) {
+            return Stream.fail(
+              new SandboxError({
+                reason: new Refused({
+                  message: `Cannot read ${path}: a range is of whole bytes, from 0`,
+                }),
+              }),
+            );
+          }
+          return offset >= bytes.length
+            ? Stream.empty
+            : Stream.succeed(bytes.subarray(offset, end));
+        }),
+      write: (path, content) =>
+        Effect.map(Stream.mkUint8Array(content), (bytes) => {
+          state.files.set(path, bytes);
+        }),
+      sizes: (paths) =>
+        Effect.sync(() =>
+          paths.map((path) =>
+            Option.map(Option.fromUndefinedOr(state.files.get(path)), (bytes) => bytes.length),
+          ),
+        ),
       spawn: (options) =>
         Effect.suspend(() =>
           state.runs.has(options.id) ? Effect.void : startProcess(state, options),

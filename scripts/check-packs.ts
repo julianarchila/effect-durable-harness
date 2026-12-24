@@ -93,6 +93,7 @@ export const modules = [Delta, Core, Agent, Host, HostReact, Cloudflare, Opencod
   "@effect-durable-harness/opencode/OpencodeModels",
   "@effect-durable-harness/sandbox/SandboxTools",
   "@effect-durable-harness/sandbox/testing/MemorySandbox",
+  "@effect-durable-harness/sandbox/SandboxFiles",
   "@effect-durable-harness/files/Files",
   "@effect-durable-harness/files/FileStore",
   "@effect-durable-harness/files/FileHttp",

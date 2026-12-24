@@ -15,6 +15,7 @@ import type { Tx, TxDocError } from "@effect-durable-harness/core/Tx";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Stream from "effect/Stream";
 import { SandboxProvider } from "./SandboxProvider.ts";
 
 /**
@@ -148,6 +149,17 @@ export interface ProcessOutput {
 }
 
 /**
+ * A part of a file's bytes: from `offset`, `length` of them or the rest.
+ *
+ * @category models
+ * @since 0.5.0
+ */
+export interface FileRange {
+  readonly offset: number;
+  readonly length?: number | undefined;
+}
+
+/**
  * A connected sandbox. Cheap to build: connecting holds nothing that needs closing.
  *
  * @category models
@@ -168,6 +180,25 @@ export interface Sandbox {
     content: string | Uint8Array,
     options?: { readonly executable?: boolean | undefined },
   ) => Effect.Effect<void, SandboxError>;
+  /**
+   * The file's bytes as they are read, a piece at a time, or the `range` of them: for a file too large to hold
+   * whole. Fails `Refused` when the file cannot be read.
+   */
+  readonly read: (path: string, range?: FileRange) => Stream.Stream<Uint8Array, SandboxError>;
+  /**
+   * Writes the file from a stream, with its missing directories, a piece at a time: for content too large to hold
+   * whole. It is written beside `path` and moved there once the stream ends, so a reader never sees half of it, and
+   * a stream that fails leaves nothing.
+   */
+  readonly write: <E, R>(
+    path: string,
+    content: Stream.Stream<Uint8Array, E, R>,
+    options?: { readonly executable?: boolean | undefined },
+  ) => Effect.Effect<void, SandboxError | E, R>;
+  /** The size in bytes of each of `paths`, in their order; none for one that is not a file. */
+  readonly sizes: (
+    paths: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<Option.Option<number>>, SandboxError>;
   /**
    * Starts `command` detached from this caller, at most once per `id`: a repeated call finds what the first one did,
    * and an id that was killed never starts. The process outlives the caller and its host. It gets the bridge as

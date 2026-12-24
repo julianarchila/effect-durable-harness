@@ -17,7 +17,8 @@ export const Sandbox = SandboxTools.extension({
 ```
 
 - `SandboxTools`: the extension, and `bash` alone for an agent that composes its own.
-- `Sandbox`: the Session's sandbox for your own code. `forCall` in a tool, `forSession` in the host (uploads, downloads), `destroy` when the Session is deleted.
+- `Sandbox`: the Session's sandbox for your own code. `forCall` in a tool, `forSession` in the host (uploads, downloads), `destroy` when the Session is deleted. `read` and `write` move a file of any size as a stream.
+- `SandboxFiles`: joins the sandbox and [`@effect-durable-harness/files`](https://github.com/julianarchila/effect-durable-harness/tree/main/packages/files). With its extension beside `SandboxTools.extension()` and `Files.extension()`, a file of the conversation is at `/files/<id>/<name>` once a command names `/files/<id>`, and `read_file` and `send_file` take the absolute path of a file the model made in the sandbox. `place` and `capture` are the two moves, for your own tools.
 
 Every conversation of a Session shares its sandbox. The image needs `sh`, `python3` and `setsid`, and an init such as `tini` as its first process, or ended commands stay as zombies.
 

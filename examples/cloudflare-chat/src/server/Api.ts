@@ -4,7 +4,7 @@
  * binding (`alchemy.run.ts`).
  */
 import { compatibility } from "@effect-durable-harness/cloudflare";
-import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
+import * as CloudflareSandbox from "@effect-durable-harness/cloudflare/CloudflareSandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -29,7 +29,6 @@ export default class Api extends Cloudflare.Worker<Api>()(
   { main: import.meta.url, compatibility: compatibility() },
   Effect.gen(function* () {
     const sessions = yield* Session;
-    const bridge = yield* CloudflareSandbox.serve(sessions);
 
     /** Lists, uploads or downloads the files of a session's sandbox. */
     const files = Effect.fnUntraced(function* (
@@ -70,61 +69,59 @@ export default class Api extends Cloudflare.Worker<Api>()(
       });
     });
 
-    return {
-      fetch: Effect.gen(function* () {
-        const request = yield* HttpServerRequest;
-        if (CloudflareSandbox.isBridgeRequest(request)) return yield* bridge;
-        const path = request.url.split("?")[0] ?? "";
-        if (path === "/api/sessions" || path === "/api/sessions/") {
-          if (request.method !== "POST") return HttpServerResponse.empty({ status: 405 });
-          const sessionId = `s${(yield* Random.nextIntBetween(0, 2 ** 31 - 1)).toString(36)}${(yield* Random.nextIntBetween(0, 2 ** 31 - 1)).toString(36)}`;
+    const app = Effect.gen(function* () {
+      const request = yield* HttpServerRequest;
+      const path = request.url.split("?")[0] ?? "";
+      if (path === "/api/sessions" || path === "/api/sessions/") {
+        if (request.method !== "POST") return HttpServerResponse.empty({ status: 405 });
+        const sessionId = `s${(yield* Random.nextIntBetween(0, 2 ** 31 - 1)).toString(36)}${(yield* Random.nextIntBetween(0, 2 ** 31 - 1)).toString(36)}`;
+        return yield* HttpServerResponse.json(
+          { sessionId, url: `/sessions/${sessionId}` },
+          { status: 201 },
+        );
+      }
+      const crash = crashRoute.exec(path);
+      if (crash !== null && request.method === "POST") {
+        yield* sessions
+          .getByName(crash[1] ?? "")
+          .crash()
+          .pipe(Effect.catchCause(() => Effect.void));
+        return HttpServerResponse.empty({ status: 204 });
+      }
+      const file = filesRoute.exec(path);
+      if (file !== null) return yield* files(request, file[1] ?? "", file[2]);
+      const invoices = invoicesRoute.exec(path);
+      if (invoices !== null && request.method === "GET") {
+        return yield* HttpServerResponse.json(
+          yield* sessions.getByName(invoices[1] ?? "").invoices(),
+        );
+      }
+      const session = sessionRoute.exec(path);
+      if (session !== null && request.method === "DELETE") {
+        yield* sessions
+          .getByName(session[1] ?? "")
+          .destroy()
+          .pipe(Effect.orDie);
+        return HttpServerResponse.empty({ status: 204 });
+      }
+      if (session !== null) {
+        if (request.headers["upgrade"]?.toLowerCase() !== "websocket") {
           return yield* HttpServerResponse.json(
-            { sessionId, url: `/sessions/${sessionId}` },
-            { status: 201 },
+            { error: "WebSocket upgrade required" },
+            { status: 426 },
           );
         }
-        const crash = crashRoute.exec(path);
-        if (crash !== null && request.method === "POST") {
-          yield* sessions
-            .getByName(crash[1] ?? "")
-            .crash()
-            .pipe(Effect.catchCause(() => Effect.void));
-          return HttpServerResponse.empty({ status: 204 });
-        }
-        const file = filesRoute.exec(path);
-        if (file !== null) return yield* files(request, file[1] ?? "", file[2]);
-        const invoices = invoicesRoute.exec(path);
-        if (invoices !== null && request.method === "GET") {
-          return yield* HttpServerResponse.json(
-            yield* sessions.getByName(invoices[1] ?? "").invoices(),
-          );
-        }
-        const session = sessionRoute.exec(path);
-        if (session !== null && request.method === "DELETE") {
-          yield* sessions
-            .getByName(session[1] ?? "")
-            .destroy()
-            .pipe(Effect.orDie);
-          return HttpServerResponse.empty({ status: 204 });
-        }
-        if (session !== null) {
-          if (request.headers["upgrade"]?.toLowerCase() !== "websocket") {
-            return yield* HttpServerResponse.json(
-              { error: "WebSocket upgrade required" },
-              { status: 426 },
-            );
-          }
-          // No authentication: this is a sample.
-          return yield* sessions.getByName(session[1] ?? "").fetch(request);
-        }
-        return yield* HttpServerResponse.json({ error: "Not found" }, { status: 404 });
-      }).pipe(
-        // The sandbox did not start or answer: the person can try again.
-        Effect.catchTag("SandboxError", (error) =>
-          HttpServerResponse.json({ error: error.message }, { status: 502 }),
-        ),
+        // No authentication: this is a sample.
+        return yield* sessions.getByName(session[1] ?? "").fetch(request);
+      }
+      return yield* HttpServerResponse.json({ error: "Not found" }, { status: 404 });
+    }).pipe(
+      // The sandbox did not start or answer: the person can try again.
+      Effect.catchTag("SandboxError", (error) =>
+        HttpServerResponse.json({ error: error.message }, { status: 502 }),
       ),
-    };
+    );
+    return { fetch: yield* CloudflareSandbox.route(sessions, app) };
   }).pipe(
     // The Worker's Effect spans in Workers Observability, which samples and keeps them (`headSamplingRate`
     // lowers the share of invocations traced). The `Session` objects trace into the Agents dashboard instead.

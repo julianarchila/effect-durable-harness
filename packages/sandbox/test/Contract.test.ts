@@ -1,4 +1,4 @@
-// What every `Handle` guarantees, run against the memory sandbox and against `Posix.handle` on this machine's `sh`; then
+// What every `Sandbox` guarantees, run against the memory sandbox and against `Posix.make` on this machine's `sh`; then
 // what only the scripts of `Posix` can get wrong.
 // @effect-diagnostics nodeBuiltinImport:off
 import { spawn as spawnChild } from "node:child_process";
@@ -14,9 +14,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
-import * as Memory from "../src/Memory.ts";
 import * as Posix from "../src/Posix.ts";
-import { SandboxProvider, type Handle, type SpawnOptions } from "../src/SandboxProvider.ts";
+import type { Sandbox, SpawnOptions } from "../src/Sandbox.ts";
+import { SandboxProvider } from "../src/SandboxProvider.ts";
+import * as MemorySandbox from "../src/testing/MemorySandbox.ts";
 import { waitFor } from "./support.ts";
 
 let ids = 0;
@@ -31,33 +32,33 @@ const command = (id: string, line: string, more: Partial<SpawnOptions> = {}): Sp
   ...more,
 });
 
-const exited = (handle: Handle, id: string) =>
-  waitFor(Effect.map(handle.status(id), (status) => status._tag === "Exited"));
+const exited = (sandbox: Sandbox, id: string) =>
+  waitFor(Effect.map(sandbox.status(id), (status) => status._tag === "Exited"));
 
 const LINES = 2_000;
 
-const contract = (name: string, make: Effect.Effect<Handle, never, Scope.Scope>) =>
+const contract = (name: string, make: Effect.Effect<Sandbox, never, Scope.Scope>) =>
   describe(name, () => {
     it.live("writes a file whole and reads it back; a missing one is none", () =>
       Effect.gen(function* () {
-        const handle = yield* make;
+        const sandbox = yield* make;
         const path = `/tmp/harness/test/${nextId()} it's/file`;
-        yield* handle.writeFile(path, new Uint8Array([0, 255, 10]));
-        const read = yield* handle.readFile(path);
+        yield* sandbox.writeFile(path, new Uint8Array([0, 255, 10]));
+        const read = yield* sandbox.readFile(path);
         assert.deepStrictEqual(Option.getOrUndefined(read), new Uint8Array([0, 255, 10]));
-        assert.isTrue(Option.isNone(yield* handle.readFile(`${path}.missing`)));
+        assert.isTrue(Option.isNone(yield* sandbox.readFile(`${path}.missing`)));
       }),
     );
 
     it.live("runs a process and keeps its output and exit code", () =>
       Effect.gen(function* () {
-        const handle = yield* make;
+        const sandbox = yield* make;
         const id = nextId();
-        assert.deepStrictEqual(yield* handle.status(id), { _tag: "Missing" });
-        yield* handle.spawn(command(id, "echo hello; exit 3"));
-        yield* exited(handle, id);
-        assert.deepStrictEqual(yield* handle.status(id), { _tag: "Exited", exitCode: 3 });
-        assert.deepStrictEqual(yield* handle.output(id, 100), {
+        assert.deepStrictEqual(yield* sandbox.status(id), { _tag: "Missing" });
+        yield* sandbox.spawn(command(id, "echo hello; exit 3"));
+        yield* exited(sandbox, id);
+        assert.deepStrictEqual(yield* sandbox.status(id), { _tag: "Exited", exitCode: 3 });
+        assert.deepStrictEqual(yield* sandbox.output(id, 100), {
           text: "hello\n",
           skipped: undefined,
         });
@@ -66,49 +67,49 @@ const contract = (name: string, make: Effect.Effect<Handle, never, Scope.Scope>)
 
     it.live("starts an id once, however many times it is asked to", () =>
       Effect.gen(function* () {
-        const handle = yield* make;
+        const sandbox = yield* make;
         const id = nextId();
-        const spawn = handle.spawn(command(id, "echo hello; exit 3"));
+        const spawn = sandbox.spawn(command(id, "echo hello; exit 3"));
         yield* Effect.all(
           Array.from({ length: 8 }, () => spawn),
           { concurrency: "unbounded" },
         );
-        yield* exited(handle, id);
+        yield* exited(sandbox, id);
         yield* spawn;
-        assert.strictEqual((yield* handle.output(id, 100)).text, "hello\n");
+        assert.strictEqual((yield* sandbox.output(id, 100)).text, "hello\n");
       }),
     );
 
     it.live("ends a running process", () =>
       Effect.gen(function* () {
-        const handle = yield* make;
+        const sandbox = yield* make;
         const id = nextId();
-        yield* handle.spawn(command(id, "sleep 300"));
-        assert.strictEqual((yield* handle.status(id))._tag, "Running");
-        yield* handle.kill(id);
-        yield* exited(handle, id);
+        yield* sandbox.spawn(command(id, "sleep 300"));
+        assert.strictEqual((yield* sandbox.status(id))._tag, "Running");
+        yield* sandbox.kill(id);
+        yield* exited(sandbox, id);
       }),
     );
 
     it.live("keeps an id killed before it started from ever starting", () =>
       Effect.gen(function* () {
-        const handle = yield* make;
+        const sandbox = yield* make;
         const id = nextId();
-        yield* handle.kill(id);
-        yield* handle.spawn(command(id, "echo hello; exit 3"));
-        assert.deepStrictEqual(yield* handle.status(id), { _tag: "Exited", exitCode: -1 });
-        assert.strictEqual((yield* handle.output(id, 100)).text, "");
+        yield* sandbox.kill(id);
+        yield* sandbox.spawn(command(id, "echo hello; exit 3"));
+        assert.deepStrictEqual(yield* sandbox.status(id), { _tag: "Exited", exitCode: -1 });
+        assert.strictEqual((yield* sandbox.output(id, 100)).text, "");
       }),
     );
 
     it.live("keeps the end of a long output, and says what it left out", () =>
       Effect.gen(function* () {
-        const handle = yield* make;
+        const sandbox = yield* make;
         const id = nextId();
-        yield* handle.spawn(command(id, `seq 1 ${LINES}`));
-        yield* exited(handle, id);
+        yield* sandbox.spawn(command(id, `seq 1 ${LINES}`));
+        yield* exited(sandbox, id);
         const whole = Array.from({ length: LINES }, (_, index) => `${index + 1}\n`).join("");
-        assert.deepStrictEqual(yield* handle.output(id, 10), {
+        assert.deepStrictEqual(yield* sandbox.output(id, 10), {
           text: whole.slice(-10),
           skipped: { bytes: whole.length - 10, newlines: LINES - 2, endsWithNewline: true },
         });
@@ -117,7 +118,7 @@ const contract = (name: string, make: Effect.Effect<Handle, never, Scope.Scope>)
   });
 
 /** The contract's commands, for the memory sandbox. */
-const interpreter: Memory.Interpreter = ({ command: line, print }) => {
+const interpreter: MemorySandbox.Interpreter = ({ command: line, print }) => {
   if (line === "sleep 300") return Effect.never;
   if (line === "echo hello; exit 3") return Effect.as(print("hello\n"), 3);
   const seq = Array.from({ length: LINES }, (_, index) => `${index + 1}\n`);
@@ -125,7 +126,7 @@ const interpreter: Memory.Interpreter = ({ command: line, print }) => {
 };
 
 const memory = Effect.gen(function* () {
-  const sandboxes = yield* Memory.make(interpreter);
+  const sandboxes = yield* MemorySandbox.make(interpreter);
   const provider = Context.get(yield* Layer.build(sandboxes.layer), SandboxProvider);
   return yield* Effect.flatMap(provider.ensure("session"), provider.connect);
 }).pipe(Effect.orDie);
@@ -160,7 +161,7 @@ const local = (environment: Readonly<Record<string, string>> = {}) =>
           ),
         );
       });
-    return { ...Posix.handle({ provider: "local", id: directory }, exec), run: exec };
+    return { ...Posix.make({ provider: "local", id: directory }, exec), run: exec };
   });
 
 contract("the memory sandbox", memory);
@@ -169,28 +170,28 @@ contract("a machine with a shell", local());
 describe("Posix", () => {
   it.live("adds search paths before the image's own, and runs in its directory by default", () =>
     Effect.gen(function* () {
-      const handle = yield* local({ PATH: `/image/bin:${process.env["PATH"]}`, PYTHONPATH: "" });
+      const sandbox = yield* local({ PATH: `/image/bin:${process.env["PATH"]}`, PYTHONPATH: "" });
       const id = nextId();
       const searchPaths = { PATH: "/tools", PYTHONPATH: "/tools" };
-      yield* handle.spawn(
+      yield* sandbox.spawn(
         command(id, `echo "\${PATH%%:/usr*}"; echo "$PYTHONPATH"; pwd`, { searchPaths }),
       );
-      yield* exited(handle, id);
-      const [path, pythonPath, cwd] = (yield* handle.output(id, 10_000)).text.split("\n");
+      yield* exited(sandbox, id);
+      const [path, pythonPath, cwd] = (yield* sandbox.output(id, 10_000)).text.split("\n");
       assert.match(path!, /^\/tools:\/image\/bin/u);
       assert.strictEqual(pythonPath, "/tools");
-      assert.strictEqual(cwd, handle.ref.id);
+      assert.strictEqual(cwd, sandbox.ref.id);
     }),
   );
 
   it.live("says when the directory does not exist, and when the image lacks a program", () =>
     Effect.gen(function* () {
       const id = nextId();
-      const handle = yield* local();
-      yield* handle.spawn(command(id, "pwd", { cwd: "/no/such" }));
-      yield* exited(handle, id);
-      assert.deepStrictEqual(yield* handle.status(id), { _tag: "Exited", exitCode: 1 });
-      assert.include((yield* handle.output(id, 100)).text, "/no/such does not exist");
+      const sandbox = yield* local();
+      yield* sandbox.spawn(command(id, "pwd", { cwd: "/no/such" }));
+      yield* exited(sandbox, id);
+      assert.deepStrictEqual(yield* sandbox.status(id), { _tag: "Exited", exitCode: 1 });
+      assert.include((yield* sandbox.output(id, 100)).text, "/no/such does not exist");
 
       // `sh` itself is found, and nothing it needs.
       const bare = yield* local({ PATH: "/no/such" });
@@ -202,35 +203,35 @@ describe("Posix", () => {
 
   it.live("starts a command whose first spawn was cut off before its process", () =>
     Effect.gen(function* () {
-      const handle = yield* local();
+      const sandbox = yield* local();
       const id = nextId();
-      yield* handle.exec(`mkdir -p /tmp/harness/runs/${id}`);
-      yield* handle.spawn(command(id, "echo hello"));
-      yield* exited(handle, id);
-      assert.strictEqual((yield* handle.output(id, 100)).text, "hello\n");
+      yield* sandbox.exec(`mkdir -p /tmp/harness/runs/${id}`);
+      yield* sandbox.spawn(command(id, "echo hello"));
+      yield* exited(sandbox, id);
+      assert.strictEqual((yield* sandbox.output(id, 100)).text, "hello\n");
     }),
   );
 
   it.live("runs a command once, however many spawns race", () =>
     Effect.gen(function* () {
-      const handle = yield* local();
+      const sandbox = yield* local();
       const id = nextId();
-      const spawn = handle.spawn(command(id, `echo ran >> ${id}; sleep 0.2`));
+      const spawn = sandbox.spawn(command(id, `echo ran >> ${id}; sleep 0.2`));
       yield* Effect.all(
         Array.from({ length: 8 }, () => spawn),
         { concurrency: "unbounded" },
       );
-      yield* exited(handle, id);
+      yield* exited(sandbox, id);
       // A second process would have started by now.
       yield* Effect.sleep("500 millis");
-      assert.strictEqual((yield* handle.exec(`cat ${id}`)).stdout, "ran\n");
+      assert.strictEqual((yield* sandbox.exec(`cat ${id}`)).stdout, "ran\n");
     }),
   );
 
   it.live("uses no input that was cut off", () =>
     Effect.gen(function* () {
       const whole = yield* local();
-      const cut = Posix.handle(whole.ref, (argv, options) =>
+      const cut = Posix.make(whole.ref, (argv, options) =>
         whole.run(argv, { ...options, stdin: options.stdin?.slice(0, -4) }),
       );
       const id = nextId();
@@ -248,25 +249,25 @@ describe("Posix", () => {
 
   it.live("ends what the command started too", () =>
     Effect.gen(function* () {
-      const handle = yield* local();
+      const sandbox = yield* local();
       const id = nextId();
-      yield* handle.spawn(command(id, "sleep 300 & echo $!; wait"));
-      yield* waitFor(Effect.map(handle.output(id, 100), ({ text }) => text.endsWith("\n")));
-      const pid = (yield* handle.output(id, 100)).text.trim();
-      yield* handle.kill(id);
+      yield* sandbox.spawn(command(id, "sleep 300 & echo $!; wait"));
+      yield* waitFor(Effect.map(sandbox.output(id, 100), ({ text }) => text.endsWith("\n")));
+      const pid = (yield* sandbox.output(id, 100)).text.trim();
+      yield* sandbox.kill(id);
       yield* waitFor(
-        Effect.map(handle.exec(`kill -0 ${pid} 2>/dev/null`), ({ exitCode }) => exitCode !== 0),
+        Effect.map(sandbox.exec(`kill -0 ${pid} 2>/dev/null`), ({ exitCode }) => exitCode !== 0),
       );
     }),
   );
 
   it.live("does not cut a character in half", () =>
     Effect.gen(function* () {
-      const handle = yield* local();
+      const sandbox = yield* local();
       const id = nextId();
-      yield* handle.spawn(command(id, "printf 'aé€'"));
-      yield* exited(handle, id);
-      assert.deepStrictEqual(yield* handle.output(id, 4), {
+      yield* sandbox.spawn(command(id, "printf 'aé€'"));
+      yield* exited(sandbox, id);
+      assert.deepStrictEqual(yield* sandbox.output(id, 4), {
         text: "€",
         skipped: { bytes: 3, newlines: 0, endsWithNewline: false },
       });
@@ -292,9 +293,9 @@ describe("Posix", () => {
       );
       // SAFETY: a listening TCP server has an `AddressInfo`.
       const { port } = server.address() as AddressInfo;
-      const handle = yield* local();
+      const sandbox = yield* local();
       const bridge = { url: `http://127.0.0.1:${port}/7`, token: "it's", taskId: TaskId.make(7) };
-      yield* handle.spawn(command(nextId(), "exit 3", { bridge }));
+      yield* sandbox.spawn(command(nextId(), "exit 3", { bridge }));
       yield* waitFor(Effect.sync(() => requests.length === 2));
       const exit = `/7/exit Bearer it's {"_tag": "Exit", "exitCode": 3}`;
       assert.deepStrictEqual(requests, [exit, exit]);

@@ -5,7 +5,7 @@
 import * as Extension from "@effect-durable-harness/core/Extension";
 import * as Harness from "@effect-durable-harness/core/Harness";
 import * as Section from "@effect-durable-harness/core/Section";
-import * as SandboxTools from "@effect-durable-harness/sandbox/Tools";
+import * as SandboxTools from "@effect-durable-harness/sandbox/SandboxTools";
 import * as Effect from "effect/Effect";
 import { FILES_DIR } from "../../protocol.ts";
 import { Chat, ChatModel, ConversationSearch, chatAgent } from "./chat.ts";

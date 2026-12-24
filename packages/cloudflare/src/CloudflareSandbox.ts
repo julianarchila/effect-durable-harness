@@ -1,31 +1,63 @@
 /**
- * `SandboxProvider` on a Cloudflare Container owned by the Session's Durable Object, whose one container is the
- * Session's sandbox.
+ * The Session's sandbox on Cloudflare: `SandboxProvider` over a Container owned by the Session's Durable Object, whose
+ * one container is the sandbox.
+ *
+ * ```ts
+ * export class Box extends Cloudflare.Container<Box>()("Box", {
+ *   schedulingPolicy: "durable_object",
+ *   context: `${import.meta.dirname}/../container`,
+ * }) {}
+ *
+ * export interface SessionMethods extends CloudflareSandbox.Methods {
+ *   readonly destroy: () => Effect.Effect<void, Host.AgentError | Sandbox.SandboxError>;
+ * }
+ *
+ * export class Session extends Cloudflare.DurableObject<Session, SessionMethods>()("Session", {
+ *   errors: [...Host.errors, ...CloudflareSandbox.errors],
+ * }) {}
+ *
+ * export const SessionLive = Session.make(
+ *   Effect.gen(function* () {
+ *     const box = yield* Box;
+ *     const agent = yield* Host.agent(ChatAgent.pipe(Layer.provideMerge(CloudflareSandbox.layer(box))));
+ *     return Effect.gen(function* () {
+ *       const host = yield* agent.start;
+ *       return host.methods<SessionMethods>({
+ *         ...CloudflareSandbox.methods(host),
+ *         destroy: () => host.destroy(Sandbox.destroy),
+ *       });
+ *     });
+ *   }),
+ * );
+ * ```
+ *
+ * The Worker's `fetch` is `CloudflareSandbox.route(yield* Session, app)`.
  *
  * The container stops once the object has been idle for `idleTimeout` (`setInactivityTimeout`); the next use starts
  * it again, empty. A parked run wakes the object at most every eight `checkAfter`s, and each request from its process
  * reaches the object, so a timeout longer than that keeps a running command's container up.
  *
- * The container has no internet. Its requests to the bridge are intercepted and sent to this Worker's default
- * entrypoint, which tells them apart with `isBridgeRequest` and answers them with `serve`: it hands each to the object
- * that owns the container, whose `bridge` method runs `Bridge.serve`. The bridge needs no public endpoint.
+ * The container has no internet. Cloudflare intercepts its requests to the bridge and sends them to this Worker's
+ * default entrypoint, where `route` hands each to the object that owns the container (`methods`). The bridge needs no
+ * public endpoint.
  */
-import * as Host from "@effect-durable-harness/cloudflare/Host";
+import type { Harness } from "@effect-durable-harness/core/Harness";
 import { TaskId } from "@effect-durable-harness/core/Ids";
 import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
 import * as Posix from "@effect-durable-harness/sandbox/Posix";
 import {
   SandboxError,
-  SandboxProvider,
   type SandboxRef,
   Unavailable,
-} from "@effect-durable-harness/sandbox/SandboxProvider";
+} from "@effect-durable-harness/sandbox/Sandbox";
+import { SandboxProvider } from "@effect-durable-harness/sandbox/SandboxProvider";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type {
   ContainerClient,
   ContainerExecOptions,
   ContainerStartupOptions,
 } from "@alchemy.run/cloudflare/Containers";
+import type * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { Base64Url } from "effect/encoding";
@@ -37,20 +69,25 @@ import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
+import type { HttpServerError } from "effect/http/HttpServerError";
+import type { HttpServerResponse } from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
+import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Host from "./Host.ts";
 
 /**
  * How the Session's container runs.
  *
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
-export interface CloudflareSandboxOptions {
+export interface Options {
   /**
    * How long the object may be idle before its container stops. Longer than eight times the tools' `checkAfter`,
    * or a long command's container stops under it. Default 30 minutes.
@@ -68,7 +105,7 @@ export interface CloudflareSandboxOptions {
  * A container's machine, as Cloudflare names it, or its own size.
  *
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export type InstanceSize =
   | "lite"
@@ -96,12 +133,45 @@ class BridgeApi extends HttpApi.make("sandboxBridge").add(
 ) {}
 
 /**
- * The objects that own sandboxes, as the Worker binds their namespace: each answers `bridge`.
+ * What an object that owns a sandbox answers, among its own methods.
  *
  * @category bridge
- * @since 0.0.0
+ * @since 0.4.0
  */
-export interface BridgeObjects<Id, E> {
+export interface Methods {
+  /** Answers a request of the container, which `route` hands over. */
+  readonly bridge: (
+    request: Bridge.BridgeRequest,
+  ) => Effect.Effect<Bridge.BridgeOk, Bridge.BridgeError>;
+}
+
+/**
+ * `Methods` for a started instance: spread them into `host.methods`.
+ *
+ * @category bridge
+ * @since 0.4.0
+ */
+export const methods = (host: {
+  readonly context: Context.Context<Harness | Bridge.BridgeSecret>;
+}): Methods => ({
+  bridge: (request) => Bridge.serve(request).pipe(Effect.provideContext(host.context)),
+});
+
+/**
+ * The failures of `Methods` and of the sandbox, for the object's `errors`.
+ *
+ * @category errors
+ * @since 0.4.0
+ */
+export const errors = [...Bridge.errors, SandboxError] as const;
+
+/**
+ * The objects that own sandboxes, as the Worker binds their namespace.
+ *
+ * @category bridge
+ * @since 0.4.0
+ */
+export interface Objects<Id, E> {
   readonly idFromString: (id: string) => Id;
   readonly get: (id: Id) => {
     readonly bridge: (
@@ -121,29 +191,20 @@ const HttpPlatformStub = Layer.succeed(HttpPlatform.HttpPlatform, {
   fileWebResponse: () => Effect.die("HttpPlatform.fileWebResponse not supported"),
 });
 
-/**
- * Answers the containers' requests, which `isBridgeRequest` tells apart, for the Worker's `fetch`: each goes to the
- * object that owns the container.
- *
- * @category bridge
- * @since 0.0.0
- */
-export const serve = <Id, E>(objects: BridgeObjects<Id, E>) =>
+/** Hands each request of a container to the object that owns it. */
+const serve = <Id, E>(objects: Objects<Id, E>) =>
   HttpApiBuilder.layer(BridgeApi).pipe(
     Layer.provide(
       HttpApiBuilder.group(BridgeApi, "sandboxBridge", (handlers) =>
         handlers.handle("call", ({ params, headers, payload }) =>
-          Effect.gen(function* () {
-            if (!isBridgeRequest(yield* HttpServerRequest)) {
-              return yield* new Bridge.BridgeUnauthorized({ message: "Not from a container" });
-            }
-            return yield* objects.get(objects.idFromString(params.objectId)).bridge({
+          Effect.suspend(() =>
+            objects.get(objects.idFromString(params.objectId)).bridge({
               taskId: params.taskId,
               key: params.key,
               authorization: headers.authorization,
               message: payload,
-            });
-          }).pipe(
+            }),
+          ).pipe(
             // A failure of the object itself is not the bridge's answer: a 500, which the process retries.
             Effect.catch((error) =>
               isBridgeError(error) ? Effect.fail(error) : Effect.die(error),
@@ -152,20 +213,46 @@ export const serve = <Id, E>(objects: BridgeObjects<Id, E>) =>
         ),
       ),
     ),
-    Layer.provide([Etag.layer, HttpPlatformStub, Path.layer]),
+    Layer.provide([Etag.layer, HttpPlatformStub, Path.layer, FileSystem.layerNoop({})]),
     HttpRouter.toHttpEffect,
   );
 
 const isBridgeError = Schema.is(Schema.Union(Bridge.errors));
 
 /**
- * Whether a request comes from a container: only an intercepted one carries the bridge's host.
+ * The Worker's `fetch`: the containers' requests go to the object that owns each, and every other one to `app`. Yield
+ * it in the Worker's constructor.
+ *
+ * ```ts
+ * const sessions = yield* Session;
+ * return { fetch: yield* CloudflareSandbox.route(sessions, app) };
+ * ```
  *
  * @category bridge
- * @since 0.0.0
+ * @since 0.4.0
  */
-export const isBridgeRequest = (request: HttpServerRequest): boolean =>
-  request.headers["host"] === BRIDGE_HOST;
+export const route = <Id, E, AppE, AppR>(
+  objects: Objects<Id, E>,
+  app: Effect.Effect<HttpServerResponse, AppE, AppR>,
+): Effect.Effect<
+  Effect.Effect<HttpServerResponse, HttpServerError | AppE, HttpServerRequest | Scope.Scope | AppR>,
+  never,
+  Scope.Scope
+> =>
+  Effect.map(serve(objects), (bridge) =>
+    Effect.flatMap(
+      HttpServerRequest,
+      (
+        request,
+      ): Effect.Effect<
+        HttpServerResponse,
+        HttpServerError | AppE,
+        HttpServerRequest | Scope.Scope | AppR
+      > =>
+        // Only an intercepted request carries the bridge's host: the platform routes no public one by it.
+        request.headers["host"] === BRIDGE_HOST ? bridge : app,
+    ),
+  );
 
 /** A platform failure as a `SandboxError`, its message prefixed with what was being done. */
 const failed = (message: string) => (cause: unknown) =>
@@ -176,14 +263,14 @@ const failed = (message: string) => (cause: unknown) =>
 /**
  * The provider over `container`, the object's `yield* Box` from its isolate phase. Built per instance: it needs the
  * object's state for its id, its bridge secret and its Worker's entrypoint. Merge it into the agent's layer
- * (`Layer.provideMerge`) so the object's `bridge` method finds both services in `host.context`.
+ * (`Layer.provideMerge`): `methods` and `Sandbox.forSession` find its services in `host.context`.
  *
  * @category layers
- * @since 0.0.0
+ * @since 0.4.0
  */
 export const layer = (
   container: ContainerClient,
-  options: CloudflareSandboxOptions = {},
+  options: Options = {},
 ): Layer.Layer<SandboxProvider | Bridge.BridgeSecret, never, Cloudflare.DurableObjectState> =>
   Layer.merge(provider(container, options), secret);
 
@@ -208,7 +295,7 @@ const secret = Layer.unwrap(
   }).pipe(Effect.orDie),
 );
 
-const provider = (container: ContainerClient, options: CloudflareSandboxOptions) =>
+const provider = (container: ContainerClient, options: Options) =>
   Layer.effect(
     SandboxProvider,
     Effect.gen(function* () {
@@ -266,7 +353,7 @@ const provider = (container: ContainerClient, options: CloudflareSandboxOptions)
         bridgeUrl: `http://${BRIDGE_HOST}/s/${ref.id}`,
         // The object has one container, so one sandbox, whatever the key.
         ensure: () => Effect.as(ready, ref),
-        connect: () => Effect.as(ready, Posix.handle(ref, exec)),
+        connect: () => Effect.as(ready, Posix.make(ref, exec)),
         destroy: () =>
           Host.withRuntimeContext(container.destroy()).pipe(
             Effect.mapError(failed("Cannot destroy the sandbox")),

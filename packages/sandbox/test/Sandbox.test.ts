@@ -11,10 +11,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Signal from "@effect-durable-harness/core/Signal";
 import * as Bridge from "../src/Bridge.ts";
-import * as Memory from "../src/Memory.ts";
 import * as Sandbox from "../src/Sandbox.ts";
-import { SandboxError, SandboxProvider, Unavailable, type Handle } from "../src/SandboxProvider.ts";
-import * as Tools from "../src/Tools.ts";
+import { SandboxProvider } from "../src/SandboxProvider.ts";
+import * as SandboxTools from "../src/SandboxTools.ts";
+import * as MemorySandbox from "../src/testing/MemorySandbox.ts";
 import {
   SecretLive,
   open,
@@ -172,11 +172,11 @@ const programs = (gate: Deferred.Deferred<void>) =>
         yield* process.print(`${String(answer)}\n`);
         return 0;
       }).pipe(Effect.orDie),
-  }) satisfies Record<string, Memory.Interpreter>;
+  }) satisfies Record<string, MemorySandbox.Interpreter>;
 
 /** Runs a command: a shell line by its text, `program <name>` from `programs`. */
 const interpreter =
-  (gate: Deferred.Deferred<void>): Memory.Interpreter =>
+  (gate: Deferred.Deferred<void>): MemorySandbox.Interpreter =>
   (process) => {
     if (process.command.startsWith("echo ")) {
       return Effect.as(process.print(`${process.command.slice(5)}\n`), 0);
@@ -191,7 +191,9 @@ const interpreter =
       return Effect.as(process.print(lines.join("")), 7);
     }
     const name = process.command.replace(/^program /u, "");
-    const program = new Map<string, Memory.Interpreter>(Object.entries(programs(gate))).get(name);
+    const program = new Map<string, MemorySandbox.Interpreter>(Object.entries(programs(gate))).get(
+      name,
+    );
     return program === undefined
       ? Effect.as(process.print(`no program ${name}\n`), 127)
       : program(process);
@@ -200,8 +202,8 @@ const interpreter =
 interface FixtureOptions {
   readonly checkAfterMs?: number;
   readonly maxOutputBytes?: number;
-  /** Changes what the sandboxes' handles do, to stall or count an operation. */
-  readonly around?: (handle: Handle) => Partial<Handle>;
+  /** Changes what the sandboxes do, to stall or count an operation. */
+  readonly around?: (handle: Sandbox.Sandbox) => Partial<Sandbox.Sandbox>;
 }
 
 const fixture = (options: FixtureOptions = {}) =>
@@ -209,8 +211,8 @@ const fixture = (options: FixtureOptions = {}) =>
     runs = {};
     answered = 0;
     const gate = yield* Deferred.make<void>();
-    const sandboxes = yield* Memory.make(interpreter(gate));
-    const sandbox = Tools.extension({
+    const sandboxes = yield* MemorySandbox.make(interpreter(gate));
+    const sandbox = SandboxTools.extension({
       tools: [GetReadings, SaveNote, Approve, Broken],
       checkAfter: options.checkAfterMs ?? 60_000,
       maxOutputBytes: options.maxOutputBytes,
@@ -261,8 +263,8 @@ const parked = (opened: Effect.Success<ReturnType<typeof open>>) =>
   );
 
 /** A `spawn` whose caller never hears back, as one cut off by a crash or an abort. */
-const stalled = (spawned: Deferred.Deferred<string>) => (handle: Handle) => ({
-  spawn: (options: Parameters<Handle["spawn"]>[0]) =>
+const stalled = (spawned: Deferred.Deferred<string>) => (handle: Sandbox.Sandbox) => ({
+  spawn: (options: Parameters<Sandbox.Sandbox["spawn"]>[0]) =>
     Effect.gen(function* () {
       yield* handle.spawn(options);
       // The first caller waits for ever; one that comes later gets its answer.
@@ -488,13 +490,17 @@ describe("Sandbox", () => {
       Effect.gen(function* () {
         const failed = new Set<string>();
         /** Fails the first use of each operation, once it did its work: the answer is what was lost. */
-        const once = <A>(name: string, effect: Effect.Effect<A, SandboxError>) =>
+        const once = <A>(name: string, effect: Effect.Effect<A, Sandbox.SandboxError>) =>
           Effect.tap(effect, () =>
             failed.has(name)
               ? Effect.void
               : Effect.andThen(
                   Effect.sync(() => failed.add(name)),
-                  Effect.fail(new SandboxError({ reason: new Unavailable({ message: "hiccup" }) })),
+                  Effect.fail(
+                    new Sandbox.SandboxError({
+                      reason: new Sandbox.Unavailable({ message: "hiccup" }),
+                    }),
+                  ),
                 ),
           );
         const { sandboxes, openHarness } = yield* fixture({

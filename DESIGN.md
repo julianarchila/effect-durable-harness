@@ -23,7 +23,7 @@ The execution environment, code mode and sandboxes are packages built on the ker
 
 ## Sandbox
 
-`@effect-durable-harness/sandbox` runs commands and programs for a Session's tools. `@effect-durable-harness/sandbox-cloudflare` is its provider on Cloudflare Containers.
+`@effect-durable-harness/sandbox` runs commands and programs for a Session's tools. Its provider on Cloudflare Containers is `CloudflareSandbox`, in `@effect-durable-harness/cloudflare`: it is useless without that host, and is released with it.
 
 - **One sandbox per Session.** Every conversation shares it, forks and subagents included. The reason: Cloudflare gives an object one container, and the same agent must not isolate its forks on one provider and mix them on another. A provider makes sandboxes by key, so letting the consumer choose the scope later changes no provider.
 - **Tools reach it through a service, not through `ToolContext.env`.** The environment is built per call and cannot commit; the sandbox's reference must be committed before its first use, or a crash would lose the machine. A service also puts the requirement in the tool's type.
@@ -32,7 +32,7 @@ The execution environment, code mode and sandboxes are packages built on the ker
 - **A sandbox that does not answer is tried again**, five times over some 30 s; then the call ends its process and fails. The reason: failing at once would leave the process running with nobody waiting for it, and a rerun is safe because the process starts at most once.
 - **A program's tool calls are nested calls of the command** (`ToolContext.admit`), so hooks, approvals and the transcript see them as any other. The token a program holds only authenticates it: what it may call was committed at admission. Programs that share the sandbox can read each other's tokens, as they can its files: the sandbox isolates them from the host, not from one another. A tool that waits keeps the program's request open, and so the object in memory: a person's approval inside a program is billed for as long as they take.
 - **One Python client for every tool.** The model gets signatures as text and the Harness validates the arguments, so nothing is generated per agent.
-- **A provider implements one operation**, running a program to its end (`Posix.handle`), and shares the rest: files, processes, their output and their exit.
+- **A provider implements one operation**, running a program to its end (`Posix.make`), and shares the rest: files, processes, their output and their exit.
 
 ## Host
 

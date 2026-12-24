@@ -17,7 +17,6 @@
     "@effect-durable-harness/host": "workspace:*",
     "@effect-durable-harness/opencode": "workspace:*",
     "@effect-durable-harness/sandbox": "workspace:*",
-    "@effect-durable-harness/sandbox-cloudflare": "workspace:*",
     "@opencode/ai": "catalog:",
     "alchemy": "catalog:",
     "effect": "catalog:"

@@ -28,7 +28,6 @@
         "@effect-durable-harness/host": "workspace:*",
         "@effect-durable-harness/opencode": "workspace:*",
         "@effect-durable-harness/sandbox": "workspace:*",
-        "@effect-durable-harness/sandbox-cloudflare": "workspace:*",
         "@opencode/ai": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
@@ -80,7 +79,6 @@
         "@effect-durable-harness/host": "workspace:*",
         "@effect-durable-harness/opencode": "workspace:*",
         "@effect-durable-harness/sandbox": "workspace:*",
-        "@effect-durable-harness/sandbox-cloudflare": "workspace:*",
         "@opencode/ai": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
@@ -154,6 +152,7 @@
         "@effect-durable-harness/core": "workspace:*",
         "@effect-durable-harness/delta": "workspace:*",
         "@effect-durable-harness/host": "workspace:*",
+        "@effect-durable-harness/sandbox": "workspace:*",
       },
       "devDependencies": {
         "@alchemy.run/cloudflare": "catalog:",
@@ -295,28 +294,6 @@
         "vitest": "catalog:",
       },
       "peerDependencies": {
-        "effect": "^4.1.4",
-      },
-    },
-    "packages/sandbox-cloudflare": {
-      "name": "@effect-durable-harness/sandbox-cloudflare",
-      "version": "0.0.0",
-      "dependencies": {
-        "@effect-durable-harness/cloudflare": "workspace:*",
-        "@effect-durable-harness/core": "workspace:*",
-        "@effect-durable-harness/sandbox": "workspace:*",
-      },
-      "devDependencies": {
-        "@alchemy.run/cloudflare": "catalog:",
-        "@cloudflare/workers-types": "catalog:",
-        "@types/bun": "catalog:",
-        "alchemy": "catalog:",
-        "effect": "catalog:",
-        "typescript": "catalog:",
-      },
-      "peerDependencies": {
-        "@alchemy.run/cloudflare": "^2.0.0-beta.87",
-        "alchemy": "^2.0.0-beta.87",
         "effect": "^4.1.4",
       },
     },
@@ -563,8 +540,6 @@
     "@effect-durable-harness/rivet": ["@effect-durable-harness/rivet@workspace:packages/rivet"],
 
     "@effect-durable-harness/sandbox": ["@effect-durable-harness/sandbox@workspace:packages/sandbox"],
-
-    "@effect-durable-harness/sandbox-cloudflare": ["@effect-durable-harness/sandbox-cloudflare@workspace:packages/sandbox-cloudflare"],
 
     "@effect/platform-bun": ["@effect/platform-bun@4.1.4", "", { "dependencies": { "@effect/platform-node-shared": "4.1.4" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-Vdq82GOrD5HVF43aXVwHeX+4uIOrgAnjju9MEyizzFZ3yt3A6x9prtmHej1q/zAOaeNddtkpPr2ExHEvZ13S6Q=="],
 

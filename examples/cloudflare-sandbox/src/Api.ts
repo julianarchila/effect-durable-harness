@@ -1,16 +1,15 @@
 /**
- * The example's Worker: serves `ExampleApi`. Bridge requests reach it only from containers, through their object's
- * interception, and `CloudflareSandbox.serve` hands each to that object.
+ * The example's Worker: serves `ExampleApi`. The containers' requests reach it too, and
+ * `CloudflareSandbox.route` hands each to its object.
  */
 import { compatibility } from "@effect-durable-harness/cloudflare";
-import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
+import * as CloudflareSandbox from "@effect-durable-harness/cloudflare/CloudflareSandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
-import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ExampleApi } from "./protocol.ts";
@@ -53,17 +52,12 @@ export default class Api extends Cloudflare.Worker<Api>()(
         ),
     );
 
-    const bridge = yield* CloudflareSandbox.serve(sessions);
     const api = yield* HttpApiBuilder.layer(ExampleApi).pipe(
       Layer.provide(SessionsLive),
       Layer.provide([Etag.layer, HttpPlatformStub, Path.layer]),
       HttpRouter.toHttpEffect,
     );
 
-    return {
-      fetch: Effect.flatMap(HttpServerRequest, (request) =>
-        CloudflareSandbox.isBridgeRequest(request) ? bridge : api,
-      ),
-    };
+    return { fetch: yield* CloudflareSandbox.route(sessions, api) };
   }).pipe(Effect.provide(SandboxSessionLive)),
 ) {}

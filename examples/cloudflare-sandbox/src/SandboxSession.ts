@@ -1,12 +1,10 @@
 /**
- * One Session with a sandbox: a Durable Object that owns a container (`Box`) and hosts the agent. Its `bridge`
- * method answers the container's requests, which the Worker forwards here.
+ * One Session with a sandbox: a Durable Object that owns a container (`Box`) and hosts the agent, and
+ * answers the container's requests (`CloudflareSandbox.Methods`).
  */
+import * as CloudflareSandbox from "@effect-durable-harness/cloudflare/CloudflareSandbox";
 import * as Host from "@effect-durable-harness/cloudflare/Host";
-import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
 import * as Sandbox from "@effect-durable-harness/sandbox/Sandbox";
-import { SandboxError } from "@effect-durable-harness/sandbox/SandboxProvider";
-import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -21,19 +19,15 @@ export class Box extends Cloudflare.Container<Box>()("Box", {
   context: `${import.meta.dirname}/../container`,
 }) {}
 
-export interface SandboxSessionMethods {
+export interface SandboxSessionMethods extends CloudflareSandbox.Methods {
   readonly submit: (
     text: string,
   ) => Effect.Effect<{ readonly submissionId: number }, Host.AgentError>;
   readonly status: () => Effect.Effect<SessionStatus>;
-  /** A request from the container, as the Worker decoded it. */
-  readonly bridge: (
-    request: Bridge.BridgeRequest,
-  ) => Effect.Effect<Bridge.BridgeOk, Bridge.BridgeError>;
   /** Ends the conversation's work, the running command included. */
   readonly abort: () => Effect.Effect<void>;
   /** Deletes the Session, its container included. */
-  readonly destroy: () => Effect.Effect<void, Host.AgentError | SandboxError>;
+  readonly destroy: () => Effect.Effect<void, Host.AgentError | Sandbox.SandboxError>;
   /** Resets the object, as an eviction does. */
   readonly crash: () => Effect.Effect<void>;
 }
@@ -41,7 +35,7 @@ export interface SandboxSessionMethods {
 export class SandboxSession extends Cloudflare.DurableObject<
   SandboxSession,
   SandboxSessionMethods
->()("SandboxSession", { errors: [...Host.errors, ...Bridge.errors, SandboxError] }) {}
+>()("SandboxSession", { errors: [...Host.errors, ...CloudflareSandbox.errors] }) {}
 
 export const SandboxSessionLive = SandboxSession.make(
   Effect.gen(function* () {
@@ -61,13 +55,14 @@ export const SandboxSessionLive = SandboxSession.make(
       const rpc = Host.agentRpc(host.harness);
 
       return host.methods<SandboxSessionMethods>({
+        ...CloudflareSandbox.methods(host),
         submit: (text) =>
           Effect.map(
             rpc.submit(root.id, { type: "input", content: text, whenBusy: "followUp" }),
             (submission) => ({ submissionId: submission.id }),
           ),
         status: () => statusOf(host.harness, host.session, root),
-        bridge: (request) => Bridge.serve(request).pipe(Effect.provideContext(host.context)),
+
         abort: () => Effect.orDie(root.abort()),
         destroy: () => host.destroy(Sandbox.destroy),
         crash: () => host.abort("example: crash"),

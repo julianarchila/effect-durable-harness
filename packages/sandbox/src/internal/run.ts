@@ -10,7 +10,7 @@
  * or, at `wakeAt`, to check on a process whose exit never arrived. The interval doubles at each check that finds the
  * process running, up to eight times `checkAfterMs`.
  *
- * Replay-safe because the sandbox starts an id at most once (`Handle.spawn`): a rerun after a crash finds the process
+ * Replay-safe because the sandbox starts an id at most once (`Sandbox.spawn`): a rerun after a crash finds the process
  * instead of starting a second one.
  */
 import * as AgentTool from "@effect-durable-harness/core/AgentTool";
@@ -21,7 +21,8 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { BridgeSecret, PATH_PREFIX } from "../Bridge.ts";
 import * as Sandbox from "../Sandbox.ts";
-import { SandboxProvider, type Handle } from "../SandboxProvider.ts";
+import { SandboxProvider } from "../SandboxProvider.ts";
+import type { BashDetails } from "../SandboxTools.ts";
 import { EXIT_KEY, ExitSignal } from "./exit.ts";
 import type { ProgramTools } from "./programTools.ts";
 
@@ -50,13 +51,6 @@ const MAX_FAILURES = 5;
 type RunCheckpoint = typeof RunCheckpoint.Type;
 const decodeCheckpoint = Schema.decodeUnknownOption(RunCheckpoint);
 
-export const RunDetails = Schema.Struct({
-  runId: Schema.String,
-  exitCode: Schema.optionalKey(Schema.Number),
-  status: Schema.Literals(["running", "exited", "lost"]),
-});
-type RunDetails = typeof RunDetails.Type;
-
 /** The call's process, in the characters `SpawnOptions.id` takes. */
 const runId = (call: AgentTool.Call) => call.key("run").replace(/[^A-Za-z0-9_-]/gu, "_");
 
@@ -81,7 +75,7 @@ export const run = Effect.fnUntraced(function* (call: AgentTool.Call, options: C
           );
           return {
             isError: true,
-            details: { runId: runId(call), status: "lost" } satisfies RunDetails,
+            details: { runId: runId(call), status: "lost" } satisfies BashDetails,
           };
         }
         const failures = parked.failures + 1;
@@ -116,12 +110,12 @@ const resume = Effect.fnUntraced(function* (
       yield* call.output(
         "The sandbox lost this process (it was reset or replaced); its output is gone.",
       );
-      return { isError: true, details: { runId: id, status: "lost" } satisfies RunDetails };
+      return { isError: true, details: { runId: id, status: "lost" } satisfies BashDetails };
     }
   }
 
   const checks = parked._tag === "Starting" ? 0 : parked.checks + 1;
-  yield* call.details({ runId: id, status: "running" } satisfies RunDetails);
+  yield* call.details({ runId: id, status: "running" } satisfies BashDetails);
   const now = yield* Clock.currentTimeMillis;
   return AgentTool.sleep({
     checkpoint: { _tag: "Waiting", failures: 0, checks } satisfies RunCheckpoint,
@@ -145,7 +139,7 @@ export const cancel = Effect.fnUntraced(
 
 const start = Effect.fnUntraced(function* (
   call: AgentTool.Call,
-  sandbox: Handle,
+  sandbox: Sandbox.Sandbox,
   id: string,
   { command, cwd, tools }: Command,
 ) {
@@ -172,7 +166,7 @@ const start = Effect.fnUntraced(function* (
 
 const finish = Effect.fnUntraced(function* (
   call: AgentTool.Call,
-  sandbox: Handle,
+  sandbox: Sandbox.Sandbox,
   id: string,
   exitCode: number,
   options: Command,
@@ -182,6 +176,6 @@ const finish = Effect.fnUntraced(function* (
   yield* call.output(`\n[exit code ${exitCode}]`);
   return {
     isError: exitCode !== 0,
-    details: { runId: id, status: "exited", exitCode } satisfies RunDetails,
+    details: { runId: id, status: "exited", exitCode } satisfies BashDetails,
   };
 });

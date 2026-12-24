@@ -8,16 +8,22 @@
  */
 import * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Extension from "@effect-durable-harness/core/Extension";
+import type { CommitError } from "@effect-durable-harness/core/Session";
+import type { InvalidSignal } from "@effect-durable-harness/core/Signal";
+import type { RuntimeDocumentError } from "@effect-durable-harness/core/Task";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as ProgramTools from "./internal/programTools.ts";
 import * as Run from "./internal/run.ts";
+import type { BridgeSecret } from "./Bridge.ts";
+import type { SandboxError } from "./Sandbox.ts";
+import type { SandboxProvider } from "./SandboxProvider.ts";
 
 /**
  * How a run waits and what it returns.
  *
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface RunOptions {
   /**
@@ -33,10 +39,13 @@ export interface RunOptions {
  * What programs reach, and how the model learns it.
  *
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface ProgramOptions {
-  /** Tools programs may call. None by default: no client is installed. */
+  /**
+   * Tools programs may call; none by default, and no client is installed. The agent must have them too: `extension`
+   * registers them, and `bash` alone leaves it to you. One listed twice, or that `callers` keeps from programs, throws.
+   */
   readonly tools?: ReadonlyArray<AgentTool.Any> | undefined;
   /**
    * Where the model learns the tools: in the tool's description (default), or with `call-tool --list` in the
@@ -49,7 +58,7 @@ export interface ProgramOptions {
  * Options of `bash`.
  *
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface BashOptions extends RunOptions, ProgramOptions {
   /**
@@ -77,12 +86,40 @@ const bridgeHelp = (tools: ProgramTools.ProgramTools, options: ProgramOptions) =
   ].join("\n");
 
 /**
+ * What a `bash` call reports besides its output: its process, and how it ended (`lost` when the sandbox no longer had
+ * it or stopped answering).
+ *
+ * @category models
+ * @since 0.4.0
+ */
+export const BashDetails = Schema.Struct({
+  runId: Schema.String,
+  exitCode: Schema.optionalKey(Schema.Number),
+  status: Schema.Literals(["running", "exited", "lost"]),
+});
+export type BashDetails = typeof BashDetails.Type;
+
+/**
+ * The `bash` tool.
+ *
+ * @category models
+ * @since 0.4.0
+ */
+export type Bash = AgentTool.AgentTool<
+  { readonly command: string; readonly cwd?: string | undefined },
+  BashDetails,
+  SandboxError | AgentTool.InvalidNestedCall | InvalidSignal | CommitError | RuntimeDocumentError,
+  SandboxProvider | BridgeSecret,
+  Schema.Json
+>;
+
+/**
  * A shell command in the Session's sandbox; with `tools`, it may call them.
  *
  * @category constructors
- * @since 0.0.0
+ * @since 0.4.0
  */
-export const bash = (options: BashOptions = {}) => {
+export const bash = (options: BashOptions = {}): Bash => {
   const tools = options.tools?.length ? ProgramTools.tools(options.tools) : undefined;
   const checkAfterMs = Duration.toMillis(options.checkAfter ?? "60 seconds");
   const maxOutputBytes = options.maxOutputBytes ?? 50 * 1024;
@@ -97,7 +134,7 @@ export const bash = (options: BashOptions = {}) => {
         }),
       ),
     }),
-    details: Run.RunDetails,
+    details: BashDetails,
     replay: "safe",
     outputLimits: { retain: "tail", maxBytes: maxOutputBytes },
     execute: ({ command, cwd }, call) =>
@@ -110,7 +147,7 @@ export const bash = (options: BashOptions = {}) => {
  * Options of `extension`.
  *
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface ExtensionOptions<Tools extends ReadonlyArray<AgentTool.Any>> extends BashOptions {
   /** Default `sandbox`. */
@@ -123,9 +160,12 @@ export interface ExtensionOptions<Tools extends ReadonlyArray<AgentTool.Any>> ex
  * `bash` over the Session's sandbox, and the tools its programs call.
  *
  * @category constructors
- * @since 0.0.0
+ * @since 0.4.0
  */
 export const extension = <const Tools extends ReadonlyArray<AgentTool.Any> = readonly []>(
   options: ExtensionOptions<Tools> = {},
-) =>
-  Extension.make(options.name ?? "sandbox", { tools: [bash(options), ...(options.tools ?? [])] });
+): Extension.Extension<readonly [], readonly [Bash, ...Tools], readonly [], readonly []> => {
+  // SAFETY: `Tools` is inferred from `options.tools`, and is `readonly []` when that is absent.
+  const tools = (options.tools ?? []) as Tools;
+  return Extension.make(options.name ?? "sandbox", { tools: [bash(options), ...tools] });
+};

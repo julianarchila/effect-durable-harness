@@ -10,11 +10,9 @@
  * tool calls, with the conversation's messages, over an `otlp` binding on the Worker (`AgentTraces`).
  */
 import * as AgentTraces from "@effect-durable-harness/cloudflare/AgentTraces";
+import * as CloudflareSandbox from "@effect-durable-harness/cloudflare/CloudflareSandbox";
 import * as Host from "@effect-durable-harness/cloudflare/Host";
-import * as Bridge from "@effect-durable-harness/sandbox/Bridge";
 import * as Sandbox from "@effect-durable-harness/sandbox/Sandbox";
-import { SandboxError } from "@effect-durable-harness/sandbox/SandboxProvider";
-import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 import * as Telemetry from "@effect-durable-harness/core/Telemetry";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Config from "effect/Config";
@@ -35,22 +33,21 @@ export class Box extends Cloudflare.Container<Box>()("Box", {
   context: `${import.meta.dirname}/../../container`,
 }) {}
 
-export interface OfficeSessionMethods extends SessionMethods {
-  /** A request from the container, as the Worker decoded it. */
-  readonly bridge: (
-    request: Bridge.BridgeRequest,
-  ) => Effect.Effect<Bridge.BridgeOk, Bridge.BridgeError>;
+export interface OfficeSessionMethods extends SessionMethods, CloudflareSandbox.Methods {
   /** The files directly in `FILES_DIR`. */
-  readonly files: () => Effect.Effect<ReadonlyArray<FileInfo>, SandboxError>;
-  readonly readFile: (name: string) => Effect.Effect<Uint8Array | null, SandboxError>;
-  readonly writeFile: (name: string, content: Uint8Array) => Effect.Effect<void, SandboxError>;
+  readonly files: () => Effect.Effect<ReadonlyArray<FileInfo>, Sandbox.SandboxError>;
+  readonly readFile: (name: string) => Effect.Effect<Uint8Array | null, Sandbox.SandboxError>;
+  readonly writeFile: (
+    name: string,
+    content: Uint8Array,
+  ) => Effect.Effect<void, Sandbox.SandboxError>;
   readonly invoices: () => Effect.Effect<ReadonlyArray<Invoice>>;
   /** Deletes the session, its container included. */
-  readonly destroy: () => Effect.Effect<void, Host.AgentError | SandboxError>;
+  readonly destroy: () => Effect.Effect<void, Host.AgentError | Sandbox.SandboxError>;
 }
 
 export class Session extends Cloudflare.DurableObject<Session, OfficeSessionMethods>()("Session", {
-  errors: [...Host.errors, ...Bridge.errors, SandboxError],
+  errors: [...Host.errors, ...CloudflareSandbox.errors],
 }) {}
 
 /** The files directly in `FILES_DIR`: a size, a space and a name per line. */
@@ -78,7 +75,7 @@ export const SessionLive = Session.make(
       const sandbox = Effect.provideContext(Sandbox.forSession, host.context);
       return host.methods<OfficeSessionMethods>({
         ...chat,
-        bridge: (request) => Bridge.serve(request).pipe(Effect.provideContext(host.context)),
+        ...CloudflareSandbox.methods(host),
         files: () =>
           Effect.gen(function* () {
             const { stdout } = yield* Effect.flatMap(sandbox, (box) => box.exec(LIST));

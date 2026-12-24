@@ -1,5 +1,5 @@
 /**
- * A `Handle` over a Linux machine that can run a program to its end. The image needs `sh`, `setsid` (util-linux) and
+ * A `Sandbox` over a Linux machine that can run a program to its end. The image needs `sh`, `setsid` (util-linux) and
  * `python3`; commands run with `bash` where there is one.
  *
  * A process is a process group started with `setsid`, outside the program that launched it, so it outlives its caller.
@@ -12,16 +12,17 @@ import * as Predicate from "effect/Predicate";
 import {
   Refused,
   SandboxError,
-  type Handle,
   type ProcessStatus,
+  type Sandbox,
   type SandboxRef,
-} from "./SandboxProvider.ts";
+} from "./Sandbox.ts";
 
 /**
  * Options of `Exec`.
  *
+ * @stability unstable
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface ExecOptions {
   /** Default: the image's working directory. */
@@ -33,8 +34,9 @@ export interface ExecOptions {
 /**
  * A program run to its end, with the bytes it wrote.
  *
+ * @stability unstable
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface ExecOutput {
   readonly exitCode: number;
@@ -45,8 +47,9 @@ export interface ExecOutput {
 /**
  * Runs the program `argv` in the machine to its end.
  *
+ * @stability unstable
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export type Exec = (
   argv: ReadonlyArray<string>,
@@ -166,12 +169,13 @@ const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /**
- * The handle of the machine `ref` names, in which `exec` runs programs.
+ * The sandbox of the machine `ref` names, in which `exec` runs programs.
  *
+ * @stability unstable
  * @category constructors
- * @since 0.0.0
+ * @since 0.4.0
  */
-export const handle = (ref: SandboxRef, exec: Exec): Handle => {
+export const make = (ref: SandboxRef, exec: Exec): Sandbox => {
   /** Runs one of the scripts above with `args`; answers what it wrote. */
   const script = (failure: string, body: string, args: ReadonlyArray<string>, stdin?: Uint8Array) =>
     Effect.flatMap(exec(["sh", "-c", body, "sh", ...args], { stdin }), (result) =>

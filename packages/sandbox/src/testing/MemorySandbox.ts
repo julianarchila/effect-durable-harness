@@ -20,24 +20,25 @@ import {
   type BridgeMessage,
   type BridgeOk,
   type BridgeRequest,
-} from "./Bridge.ts";
+} from "../Bridge.ts";
 import type { TaskId } from "@effect-durable-harness/core/Ids";
-import { EXIT_KEY } from "./internal/exit.ts";
+import { EXIT_KEY } from "../internal/exit.ts";
 import {
   NotFound,
   SandboxError,
-  SandboxProvider,
-  type Handle,
   type ProcessStatus,
+  type Sandbox,
   type SandboxRef,
   type SpawnOptions,
-} from "./SandboxProvider.ts";
+} from "../Sandbox.ts";
+import { SandboxProvider } from "../SandboxProvider.ts";
 
 /**
  * A bridge call from a process failed: the tool's error, or the bridge's refusal (`reason`).
  *
+ * @stability unstable
  * @category errors
- * @since 0.0.0
+ * @since 0.4.0
  */
 export class ToolCallFailed extends Data.TaggedError("ToolCallFailed")<{
   readonly reason: BridgeError["_tag"];
@@ -47,8 +48,9 @@ export class ToolCallFailed extends Data.TaggedError("ToolCallFailed")<{
 /**
  * What a process sees.
  *
+ * @stability unstable
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface ProcessContext {
   readonly command: string;
@@ -64,8 +66,9 @@ export interface ProcessContext {
 /**
  * Runs a command; its success is the exit code.
  *
+ * @stability unstable
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export type Interpreter = (context: ProcessContext) => Effect.Effect<number>;
 
@@ -85,8 +88,9 @@ interface SandboxState {
 /**
  * The sandboxes of one test, and its hold on them.
  *
+ * @stability unstable
  * @category models
- * @since 0.0.0
+ * @since 0.4.0
  */
 export interface MemorySandboxes {
   readonly layer: Layer.Layer<SandboxProvider>;
@@ -119,8 +123,9 @@ const stopRuns = (state: SandboxState) =>
 /**
  * Sandboxes whose processes `interpreter` runs. They live as long as the scope.
  *
+ * @stability unstable
  * @category constructors
- * @since 0.0.0
+ * @since 0.4.0
  */
 export const make = (
   interpreter: Interpreter,
@@ -187,7 +192,7 @@ export const make = (
         );
       });
 
-    const handle = (ref: SandboxRef, state: SandboxState): Handle => ({
+    const connected = (ref: SandboxRef, state: SandboxState): Sandbox => ({
       ref,
       exec: (command) =>
         Effect.gen(function* () {
@@ -261,7 +266,7 @@ export const make = (
                 reason: new NotFound({ message: `No sandbox ${ref.id}` }),
               });
             }
-            return handle(ref, state);
+            return connected(ref, state);
           }),
         destroy: (ref) =>
           Effect.gen(function* () {

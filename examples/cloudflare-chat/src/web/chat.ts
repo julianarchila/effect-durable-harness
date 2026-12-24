@@ -7,7 +7,7 @@ import type { Peer } from "@effect-durable-harness/host/SessionProtocol";
 import * as Predicate from "effect/Predicate";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { parseAttachments, parseAttribution, parseScheduledInput } from "../protocol.ts";
+import { parseAttribution, parseScheduledInput } from "../protocol.ts";
 
 /** A user entry or queued input as the transcript shows it. */
 export type Input =
@@ -15,8 +15,6 @@ export type Input =
       readonly kind: "user";
       readonly username: string | undefined;
       readonly text: string;
-      /** The names of the files attached to it. */
-      readonly files: ReadonlyArray<string>;
     }
   | { readonly kind: "scheduled"; readonly text: string };
 
@@ -25,7 +23,7 @@ export const inputOf = (raw: string): Input => {
   const { username, text } = parseAttribution(raw);
   const scheduled = parseScheduledInput(text);
   return scheduled === undefined
-    ? { kind: "user", username, ...parseAttachments(text) }
+    ? { kind: "user", username, text }
     : { kind: "scheduled", text: scheduled };
 };
 

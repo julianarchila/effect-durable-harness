@@ -3,10 +3,11 @@
  * fake that the workerd tests drive with no key.
  */
 import { anthropic, google } from "@opencode/ai/providers";
-import type { Message } from "@effect-durable-harness/core/Message";
+import { type Message, fileLine } from "@effect-durable-harness/core/Message";
 import type { Models } from "@effect-durable-harness/core/Models";
 import * as FauxModel from "@effect-durable-harness/core/testing/FauxModel";
 import * as OpencodeModels from "@effect-durable-harness/opencode/OpencodeModels";
+import * as SandboxFiles from "@effect-durable-harness/sandbox/SandboxFiles";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -14,7 +15,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { parseAttachments, parseAttribution, parseScheduledInput } from "../protocol.ts";
+import { parseAttribution, parseScheduledInput } from "../protocol.ts";
 import { ChatModel } from "./agent/chat.ts";
 
 export const FAUX = { provider: "faux", modelId: "faux-1" } as const;
@@ -77,7 +78,7 @@ const geminis = (apiKey: string): ReadonlyArray<OpencodeModels.OpencodeModel> =>
     contextWindow: 1_048_576,
     maxTokens: 65_536,
     reasoning: true,
-    input: ["text", "image"],
+    input: ["text", "image", "pdf"],
     thinkingLevelMap: levels,
     cost,
   }));
@@ -90,7 +91,7 @@ const haiku = (apiKey: string): OpencodeModels.OpencodeModel => ({
   contextWindow: 1_000_000,
   maxTokens: 64_000,
   reasoning: true,
-  input: ["text", "image"],
+  input: ["text", "image", "pdf"],
   supportsMidConvoSystemMessages: true,
   thinkingLevelMap: { xhigh: "xhigh", max: "max" },
   cost: {
@@ -107,7 +108,26 @@ const haiku = (apiKey: string): OpencodeModels.OpencodeModel => ({
 const textOf = (message: Message | undefined): string => {
   if (message === undefined || message.role === "system") return "";
   if (Predicate.isString(message.content)) return message.content;
-  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+  // A file is its line, as a model reads it.
+  return message.content
+    .flatMap((part) =>
+      part.type === "text" ? [part.text] : part.type === "file" ? [fileLine(part.file)] : [],
+    )
+    .join("\n");
+};
+
+/**
+ * The paths in the sandbox of a message's files, in their order: of a file left as a block, and of one the loader
+ * wrote as its line (`[file <ID>: <name> (…)]`).
+ */
+const filePaths = (message: Message | undefined): ReadonlyArray<string> => {
+  if (message?.role !== "user" || Predicate.isString(message.content)) return [];
+  return message.content.flatMap((part) => {
+    if (part.type === "file") return [SandboxFiles.pathOf(part.file)];
+    if (part.type !== "text") return [];
+    const line = /^\[file (\S+): (.+?) \(/u.exec(part.text);
+    return line === null ? [] : [`/files/${line[1]}/${line[2]}`];
+  });
 };
 
 /**
@@ -117,7 +137,8 @@ const textOf = (message: Message | undefined): string => {
  *
  * - `weather <place>`, `dice`, `schedule <seconds> <instruction>`, `search <question>` call the matching tool;
  * - a scheduled delivery answers `done: <instruction>`;
- * - `bash:<command>` runs it in the sandbox;
+ * - `bash:<command>` runs it in the sandbox, `read:<file>` calls `read_file` and `send:<file>` calls `send_file`;
+ *   in each, `{file1}` stands for the path in the sandbox of the message's first file, and so on;
  * - the search subagent's question calls `search_conversations`;
  * - anything else is echoed with padding that streams for about three seconds.
  *
@@ -141,9 +162,20 @@ const fakeModel = Layer.unwrap(
         if (question !== null) {
           return FauxModel.toolCall("search_conversations", { term: question[1] ?? "" });
         }
-        const command = parseAttachments(text).text;
+        // The text of the prompt alone: the loader writes a file's line, and a text file's content, after it.
+        const prompt = (text.split("\n[file ")[0] ?? "").trim();
+        const command = filePaths(last).reduce(
+          (line, path, index) => line.replaceAll(`{file${index + 1}}`, path),
+          prompt,
+        );
         if (command.startsWith("bash:")) {
           return FauxModel.toolCall("bash", { command: command.slice(5) });
+        }
+        if (command.startsWith("read:")) {
+          return FauxModel.toolCall("read_file", { file: command.slice(5) });
+        }
+        if (command.startsWith("send:")) {
+          return FauxModel.toolCall("send_file", { file: command.slice(5) });
         }
         const weather = /^weather (.+)$/u.exec(text);
         if (weather !== null)

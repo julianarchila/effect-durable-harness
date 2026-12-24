@@ -21,10 +21,19 @@ import {
 } from "@effect-durable-harness/host/SessionProtocol";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { ROOT_CONVERSATION_ID, fileName, withAttachments } from "../protocol.ts";
+import type { FileRef } from "@effect-durable-harness/core/Message";
+import { ROOT_CONVERSATION_ID } from "../protocol.ts";
 import { commandOf, inputOf, subagentOf, typingNames } from "./chat.ts";
 import { Markdown } from "./Markdown.tsx";
-import { type Office, fileUrl, upload, useOffice } from "./office.ts";
+import {
+  type ConversationFile,
+  type Office,
+  conversationFiles,
+  fileUrl,
+  sentFiles,
+  upload,
+  useOffice,
+} from "./office.ts";
 
 const TYPING_IDLE_MS = 3_000;
 const showJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
@@ -68,7 +77,8 @@ interface Actions {
   readonly open: (conversationId: number) => void;
   readonly create: () => void;
   readonly fork: (entryId: number) => void;
-  readonly submit: (content: string, whenBusy: WhenBusy) => void;
+  /** Sends a prompt with the files it names, each uploaded before. */
+  readonly submit: (content: string, files: ReadonlyArray<FileRef>, whenBusy: WhenBusy) => void;
   readonly typing: (on: boolean) => void;
   /** Pages older history in: the view holds only a window of the newest entries. */
   readonly loadEarlier: () => void;
@@ -95,15 +105,12 @@ const Session = ({ client, sessionId, username, onRename }: SessionProps) => {
     );
   const entries = conversation.status === "ready" ? conversation.entries : [];
   const results = entries.filter((entry) => entry.role === "tool").length;
-  const used = entries.some(
-    (entry) => entry.toolResult?.name === "bash" || (entry.role === "user" && hasFiles(entry.text)),
-  );
-  const office = useOffice(sessionId, used, `${results} ${conversation.running}`);
+  const office = useOffice(sessionId, `${results} ${conversation.running}`);
   const actions: Actions = {
     open: setWatched,
     create: () => run(client.create(), setWatched),
     fork: (entryId) => run(client.fork(watched, entryId), setWatched),
-    submit: (content, whenBusy) => run(client.submit(watched, content, { whenBusy })),
+    submit: (content, files, whenBusy) => run(client.submit(watched, content, { whenBusy, files })),
     typing: (on) => client.presence(watched, on ? { typing: true } : null),
     loadEarlier: () => run(client.loadEarlier(watched)),
     fillGap: (gap) => run(client.fillGap(watched, gap)),
@@ -135,6 +142,7 @@ const Session = ({ client, sessionId, username, onRename }: SessionProps) => {
           conversation={conversation}
           actions={actions}
           files={office.available}
+          sessionId={sessionId}
         />
         <Composer
           key={watched}
@@ -148,15 +156,12 @@ const Session = ({ client, sessionId, username, onRename }: SessionProps) => {
       </section>
       <aside className="side">
         <Activity tasks={session.activity} onOpen={actions.open} />
-        {office.available ? <OfficePanels sessionId={sessionId} office={office} /> : null}
+        {office.available ? (
+          <OfficePanels sessionId={sessionId} office={office} files={conversationFiles(entries)} />
+        ) : null}
       </aside>
     </div>
   );
-};
-
-const hasFiles = (text: string) => {
-  const input = inputOf(text);
-  return input.kind === "user" && input.files.length > 0;
 };
 
 const CopyLink = () => {
@@ -241,9 +246,10 @@ interface TranscriptProps {
   readonly actions: Actions;
   /** Whether the agent works on attached files. */
   readonly files: boolean;
+  readonly sessionId: string;
 }
 
-const Transcript = ({ watched, conversation, actions, files }: TranscriptProps) => {
+const Transcript = ({ watched, conversation, actions, files, sessionId }: TranscriptProps) => {
   const end = useRef<HTMLDivElement>(null);
   // Follows the newest entry, not the count: loading earlier history keeps the reader where they are.
   const newest = conversation.entries.at(-1)?.id;
@@ -289,6 +295,7 @@ const Transcript = ({ watched, conversation, actions, files }: TranscriptProps) 
         return (
           <Entry
             key={item.entry.id}
+            sessionId={sessionId}
             entry={item.entry}
             onFork={() => actions.fork(item.entry.id)}
             onOpen={actions.open}
@@ -320,6 +327,7 @@ const Transcript = ({ watched, conversation, actions, files }: TranscriptProps) 
             {item.steer ? "steering: read at the next step" : "queued for the next turn"}
           </div>
           <div className="text">{inputOf(item.text).text}</div>
+          <Attached sessionId={sessionId} files={item.files} />
         </article>
       ))}
       {conversation.sending.map((item) => (
@@ -334,12 +342,13 @@ const Transcript = ({ watched, conversation, actions, files }: TranscriptProps) 
 };
 
 interface EntryProps {
+  readonly sessionId: string;
   readonly entry: ConversationState.EntryView;
   readonly onFork: () => void;
   readonly onOpen: (conversationId: number) => void;
 }
 
-const Entry = ({ entry, onFork, onOpen }: EntryProps) => {
+const Entry = ({ sessionId, entry, onFork, onOpen }: EntryProps) => {
   const at = entry.at === undefined ? undefined : time.format(entry.at);
   switch (entry.role) {
     case "user": {
@@ -362,7 +371,7 @@ const Entry = ({ entry, onFork, onOpen }: EntryProps) => {
             </button>
           </div>
           <div className="text">{input.text}</div>
-          <Attached names={input.files} />
+          <Attached sessionId={sessionId} files={entry.files} />
         </article>
       );
     }
@@ -397,6 +406,8 @@ const Entry = ({ entry, onFork, onOpen }: EntryProps) => {
             )}
           </div>
           <pre>{entry.text}</pre>
+          {/* What the agent gave the person (`send_file`), and what it looked at (`read_file`). */}
+          <Attached sessionId={sessionId} files={[...sentFiles(entry), ...entry.files]} />
         </article>
       );
     }
@@ -405,13 +416,26 @@ const Entry = ({ entry, onFork, onOpen }: EntryProps) => {
   }
 };
 
-const Attached = ({ names }: { readonly names: ReadonlyArray<string> }) =>
-  names.length === 0 ? null : (
+interface AttachedProps {
+  readonly sessionId: string;
+  readonly files: ReadonlyArray<FileRef>;
+}
+
+/** The files of a message, each a link that downloads it (an image or a PDF opens in place). */
+const Attached = ({ sessionId, files }: AttachedProps) =>
+  files.length === 0 ? null : (
     <div className="attached">
-      {names.map((name) => (
-        <span key={name} className="chip">
-          {name}
-        </span>
+      {files.map((file) => (
+        <a
+          key={file.id}
+          className="chip"
+          href={fileUrl(sessionId, file)}
+          target="_blank"
+          rel="noreferrer"
+          title={`${file.mediaType}, ${bytes(file.size)}`}
+        >
+          {file.name}
+        </a>
       ))}
     </div>
   );
@@ -452,23 +476,16 @@ const ToolSlot = ({ tool, onOpen }: ToolSlotProps) => {
 };
 
 /** The files of the message being written, uploaded as they are picked. */
-const useAttachments = (sessionId: string, office: Office) => {
-  const [files, setFiles] = useState<ReadonlyArray<string>>([]);
+const useAttachments = (sessionId: string) => {
+  const [files, setFiles] = useState<ReadonlyArray<FileRef>>([]);
   const [pending, setPending] = useState(0);
   const [failure, setFailure] = useState<string>();
   const attach = (picked: ReadonlyArray<File>) => {
     setFailure(undefined);
     for (const file of picked) {
-      if (fileName(file.name) === undefined) {
-        setFailure(`${file.name}: rename it without slashes or brackets`);
-        continue;
-      }
       setPending((count) => count + 1);
       upload(sessionId, file)
-        .then(() => {
-          setFiles((names) => (names.includes(file.name) ? names : [...names, file.name]));
-          office.refresh();
-        })
+        .then((stored) => setFiles((attached) => [...attached, stored]))
         .catch((cause: unknown) =>
           setFailure(cause instanceof Error ? cause.message : `Could not upload ${file.name}`),
         )
@@ -480,8 +497,11 @@ const useAttachments = (sessionId: string, office: Office) => {
     uploading: pending > 0,
     failure,
     attach,
-    remove: (name: string) => setFiles((names) => names.filter((one) => one !== name)),
-    clear: () => setFiles([]),
+    remove: (id: string) => setFiles((attached) => attached.filter((one) => one.id !== id)),
+    clear: () => {
+      setFiles([]);
+      setFailure(undefined);
+    },
   };
 };
 
@@ -496,7 +516,7 @@ interface ComposerProps {
 }
 
 const Composer = ({ actions, typing, error, busy, sessionId, office }: ComposerProps) => {
-  const { files, uploading, failure, attach, remove, clear } = useAttachments(sessionId, office);
+  const { files, uploading, failure, attach, remove, clear } = useAttachments(sessionId);
   const picker = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState("");
   /** Set when the message was sent before its files were up: it goes once they are. */
@@ -522,12 +542,13 @@ const Composer = ({ actions, typing, error, busy, sessionId, office }: ComposerP
   );
   const send = (whenBusy: WhenBusy) => {
     const content = draft.trim();
-    if (content === "") return;
     if (uploading) {
       setWaiting(whenBusy);
       return;
     }
-    actions.submit(withAttachments(content, files), whenBusy);
+    // Files alone are a message too.
+    if (content === "" && files.length === 0) return;
+    actions.submit(content, files, whenBusy);
     setDraft("");
     clear();
     setTyping(false);
@@ -538,6 +559,7 @@ const Composer = ({ actions, typing, error, busy, sessionId, office }: ComposerP
     // A failed upload keeps the message: it would arrive without its file.
     if (failure === undefined) send(waiting);
   }, [uploading, waiting, failure]);
+  const empty = draft.trim() === "" && files.length === 0 && !uploading;
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -569,16 +591,16 @@ const Composer = ({ actions, typing, error, busy, sessionId, office }: ComposerP
       </div>
       {files.length === 0 && !uploading ? null : (
         <div className="attached">
-          {files.map((name) => (
+          {files.map((file) => (
             <button
-              key={name}
+              key={file.id}
               type="button"
               className="chip"
-              title={`Detach ${name}`}
-              aria-label={`Detach ${name}`}
-              onClick={() => remove(name)}
+              title={`Detach ${file.name}`}
+              aria-label={`Detach ${file.name}`}
+              onClick={() => remove(file.id)}
             >
-              {name} ×
+              {file.name} ×
             </button>
           ))}
           {uploading ? (
@@ -627,18 +649,14 @@ const Composer = ({ actions, typing, error, busy, sessionId, office }: ComposerP
           <button
             type="button"
             className="secondary"
-            disabled={draft.trim() === ""}
+            disabled={empty}
             title="Join the run in progress: the agent reads it before its next step"
             onClick={() => send("steer")}
           >
             Steer
           </button>
         ) : null}
-        <button
-          type="submit"
-          className="primary"
-          disabled={draft.trim() === "" || waiting !== undefined}
-        >
+        <button type="submit" className="primary" disabled={empty || waiting !== undefined}>
           {busy ? "Queue" : "Send"}
         </button>
       </div>
@@ -683,20 +701,25 @@ const Activity = ({ tasks, onOpen }: ActivityProps) => (
 interface OfficePanelsProps {
   readonly sessionId: string;
   readonly office: Office;
+  /** The files of the watched conversation: what people attached and what the agent sent. */
+  readonly files: ReadonlyArray<ConversationFile>;
 }
 
-const OfficePanels = ({ sessionId, office }: OfficePanelsProps) => (
+const OfficePanels = ({ sessionId, office, files }: OfficePanelsProps) => (
   <>
     <section className="activity" aria-label="Files">
       <h2>Files</h2>
-      {office.files.length === 0 ? <p className="empty">Attach a file to a message.</p> : null}
+      {files.length === 0 ? <p className="empty">Attach a file to a message.</p> : null}
       <ul>
-        {office.files.map((file) => (
-          <li key={file.name} className="file">
-            <a href={fileUrl(sessionId, file.name)} download={file.name}>
+        {files.map(({ file, from }) => (
+          <li key={file.id} className="file">
+            <a href={fileUrl(sessionId, file)} download={file.name}>
               {file.name}
             </a>
-            <span className="file-size">{bytes(file.size)}</span>
+            <span className="file-size">
+              {from === "agent" ? "from the agent, " : ""}
+              {bytes(file.size)}
+            </span>
           </li>
         ))}
       </ul>

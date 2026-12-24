@@ -1,73 +1,53 @@
 /**
- * The API Worker: creates session IDs and routes each session's socket, files and invoices to its object, and the
- * containers' requests to the object that owns each. The web app's front door forwards `/api/*` here over a service
+ * The API Worker: creates session IDs, routes each session's socket and invoices to its object and the containers'
+ * requests to the object that owns each, and serves each session's files from R2. The web app's front door forwards `/api/*` here over a service
  * binding (`alchemy.run.ts`).
  */
 import { compatibility } from "@effect-durable-harness/cloudflare";
 import * as CloudflareSandbox from "@effect-durable-harness/cloudflare/CloudflareSandbox";
+import * as R2FileStore from "@effect-durable-harness/cloudflare/R2FileStore";
+import * as FileHttp from "@effect-durable-harness/files/FileHttp";
+import * as FileStore from "@effect-durable-harness/files/FileStore";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Random from "effect/Random";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { MAX_FILE_BYTES, fileName } from "../protocol.ts";
-import { Session, SessionLive } from "./Session.ts";
+import { Session, SessionLive, Uploads, fileStoreOptions } from "./Session.ts";
 
 const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]+)\/?$/;
-const filesRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]+)\/files(?:\/([^/]+))?$/;
+const filesRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]+)\/files(?:\/([a-zA-Z0-9_-]+))?$/;
 const invoicesRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]+)\/invoices$/;
 const crashRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]+)\/crash$/;
-
-const tooLarge = HttpServerResponse.jsonUnsafe(
-  { error: `A file holds at most ${MAX_FILE_BYTES / 1024 / 1024} MB` },
-  { status: 413 },
-);
 
 export default class Api extends Cloudflare.Worker<Api>()(
   "Api",
   { main: import.meta.url, compatibility: compatibility() },
   Effect.gen(function* () {
     const sessions = yield* Session;
+    const uploads = yield* Cloudflare.R2.ReadWriteBucket(Uploads);
 
-    /** Lists, uploads or downloads the files of a session's sandbox. */
-    const files = Effect.fnUntraced(function* (
-      request: HttpServerRequest,
-      sessionId: string,
-      encoded: string | undefined,
-    ) {
-      const session = sessions.getByName(sessionId);
-      if (encoded === undefined) {
-        return request.method === "GET"
-          ? yield* HttpServerResponse.json(yield* session.files())
-          : HttpServerResponse.empty({ status: 405 });
-      }
-      const name = fileName(
-        yield* Effect.try(() => decodeURIComponent(encoded)).pipe(Effect.orElseSucceed(() => "")),
-      );
-      if (name === undefined) {
-        return yield* HttpServerResponse.json({ error: "Not a file name" }, { status: 400 });
-      }
-      if (request.method === "PUT") {
-        if (Number(request.headers["content-length"] ?? 0) > MAX_FILE_BYTES) return tooLarge;
-        const content = new Uint8Array(yield* request.arrayBuffer);
-        if (content.byteLength > MAX_FILE_BYTES) return tooLarge;
-        yield* session.writeFile(name, content);
-        return HttpServerResponse.empty({ status: 204 });
-      }
-      if (request.method !== "GET") return HttpServerResponse.empty({ status: 405 });
-      const content = yield* session.readFile(name);
-      if (content === null) {
-        return yield* HttpServerResponse.json({ error: "No such file" }, { status: 404 });
-      }
-      return HttpServerResponse.uint8Array(content, {
-        contentType: "application/octet-stream",
-        headers: {
-          "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-          "x-content-type-options": "nosniff",
-        },
+    /**
+     * Stores a file of a session (`PUT /files?name=`) or answers one (`GET /files/:id`), straight from R2: the
+     * session's object is not woken. No authentication: this is a sample.
+     */
+    const files = (request: HttpServerRequest, sessionId: string, fileId: string | undefined) => {
+      const store = R2FileStore.make(uploads, {
+        ...fileStoreOptions,
+        // The prefix the object's own store uses: its id.
+        prefix: sessions.idFromName(sessionId).toString(),
       });
-    });
+      const uploading = request.method === "PUT" || request.method === "POST";
+      if (fileId === undefined ? !uploading : request.method !== "GET") {
+        return Effect.succeed(HttpServerResponse.empty({ status: 405 }));
+      }
+      return Effect.provideService(
+        fileId === undefined ? FileHttp.upload() : FileHttp.download(fileId),
+        FileStore.FileStore,
+        store,
+      );
+    };
 
     const app = Effect.gen(function* () {
       const request = yield* HttpServerRequest;
@@ -115,16 +95,13 @@ export default class Api extends Cloudflare.Worker<Api>()(
         return yield* sessions.getByName(session[1] ?? "").fetch(request);
       }
       return yield* HttpServerResponse.json({ error: "Not found" }, { status: 404 });
-    }).pipe(
-      // The sandbox did not start or answer: the person can try again.
-      Effect.catchTag("SandboxError", (error) =>
-        HttpServerResponse.json({ error: error.message }, { status: 502 }),
-      ),
-    );
+    });
     return { fetch: yield* CloudflareSandbox.route(sessions, app) };
   }).pipe(
     // The Worker's Effect spans in Workers Observability, which samples and keeps them (`headSamplingRate`
     // lowers the share of invocations traced). The `Session` objects trace into the Agents dashboard instead.
-    Effect.provide(Layer.mergeAll(SessionLive, Cloudflare.Telemetry())),
+    Effect.provide(
+      Layer.mergeAll(SessionLive, Cloudflare.Telemetry(), Cloudflare.R2.ReadWriteBucketBinding),
+    ),
   ),
 ) {}

@@ -23,6 +23,7 @@ The harness core is heavily inspired by [`@earendil-works/pi-durable`](https://g
 | `@effect-durable-harness/rivet`      | The host bound to Rivet actors. Experimental, and not published to npm.                    |
 | `@effect-durable-harness/opencode`   | The `Models` service on `@opencode/ai`.                                                    |
 | `@effect-durable-harness/sandbox`    | A sandbox for a Session's tools: a `bash` tool, and programs that call your tools.         |
+| `@effect-durable-harness/files`      | Files for an agent: a store, the files a model reads in a request, and tools for them.     |
 
 ## Example
 

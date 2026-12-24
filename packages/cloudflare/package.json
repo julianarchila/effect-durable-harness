@@ -53,6 +53,7 @@
   "dependencies": {
     "@effect-durable-harness/core": "workspace:*",
     "@effect-durable-harness/delta": "workspace:*",
+    "@effect-durable-harness/files": "workspace:*",
     "@effect-durable-harness/host": "workspace:*",
     "@effect-durable-harness/sandbox": "workspace:*"
   },

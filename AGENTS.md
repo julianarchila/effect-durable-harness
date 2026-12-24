@@ -18,6 +18,7 @@ effect-durable-harness is an Effect-native and Alchemy-native framework for dura
 - `packages/cloudflare`: the host on Cloudflare, and the sandbox on its Containers (`CloudflareSandbox`, tested in `examples/cloudflare-sandbox`, with Docker). Its workerd suite runs in the gates.
 - `packages/rivet` (experimental): the host on Rivet. `test:rivet` runs on a local Docker swarm, outside the gates.
 - `packages/sandbox`: a sandbox for a Session's tools, on any platform that provides one.
+- `packages/files`: a store for a Session's files, the loader that sends a model the files it reads, and their tools. `R2FileStore` in `packages/cloudflare` is its store on R2.
 - `packages/opencode`: the `Models` service on `@opencode/ai`.
 - `examples/*`: Cloudflare and Rivet apps. Their tests run in the gates with a fake model.
 - `tools/oxlint`: lint rules.

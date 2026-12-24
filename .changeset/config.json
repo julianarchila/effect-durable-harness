@@ -11,7 +11,8 @@
       "@effect-durable-harness/host",
       "@effect-durable-harness/cloudflare",
       "@effect-durable-harness/opencode",
-      "@effect-durable-harness/sandbox"
+      "@effect-durable-harness/sandbox",
+      "@effect-durable-harness/files"
     ]
   ],
   "linked": [],

@@ -6,7 +6,9 @@ import * as Schema from "effect/Schema";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { compatibility } from "../../../src/Compatibility.ts";
+import * as R2FileStore from "../../../src/R2FileStore.ts";
 import { AgentProbe, AgentProbeLive, KeepAliveProbe } from "./AgentProbe.ts";
+import FileStoreProbe, { Files } from "./FileStoreProbe.ts";
 import Probe from "./Probe.ts";
 import {
   ReadOnlyProbe,
@@ -19,6 +21,7 @@ import StorageConformance from "./StorageConformance.ts";
 
 const probeRoute = /^\/probe\/([a-zA-Z0-9_-]+)\/(commit|rollback)\/(\d+)$/;
 const storageRoute = /^\/storage\/([a-zA-Z0-9_-]+)\/(\d+)$/;
+const filesRoute = /^\/files\/([a-zA-Z0-9_-]+)\/(\d+|upload)$/;
 const agentRoute = /^\/agent\/([a-zA-Z0-9_-]+)\/([a-zA-Z]+)$/;
 const keepAliveRoute =
   /^\/keepalive\/([a-zA-Z0-9_-]+)\/(startTask|task|state|submit|transcript|partialLength|startHold|holdResult|view)$/;
@@ -30,6 +33,9 @@ const Args = Schema.Array(Schema.Json);
 /**
  * - `POST /probe/:name/(commit|rollback)/:rows` answers the row count after the write.
  * - `POST /storage/:name/:case` runs one `AgentStorage` conformance case in the object `:name`.
+ * - `POST /files/:name/:case` runs one `FileStore` conformance case on `R2FileStore` in the object `:name`.
+ * - `POST /files/:name/upload` stores the body from the Worker, under the object's prefix, and answers the text the
+ *   object's own store reads of it.
  * - `POST /agent/:name/:method` calls one `AgentProbe` method with the JSON array body as arguments; a call that
  *   resets the object answers `{ "reset": true }`.
  * - `GET /agent/:name/view?conversation=<id>` upgrades to the conversation's view socket.
@@ -44,6 +50,8 @@ export default class ProbeWorker extends Cloudflare.Worker<ProbeWorker>()(
   Effect.gen(function* () {
     const probes = yield* Probe;
     const conformance = yield* StorageConformance;
+    const fileProbes = yield* FileStoreProbe;
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Files);
     const agents = yield* AgentProbe;
     const keepAlive = yield* KeepAliveProbe;
     const sessions = yield* SessionProbe;
@@ -230,6 +238,21 @@ export default class ProbeWorker extends Cloudflare.Worker<ProbeWorker>()(
             yield* conformance.getByName(name).run(Number(index)),
           );
         }
+        const files = filesRoute.exec(path);
+        if (files !== null) {
+          const [, name = "", action = "0"] = files;
+          const probe = fileProbes.getByName(name);
+          if (action !== "upload") {
+            return yield* HttpServerResponse.json(yield* probe.run(Number(action)));
+          }
+          const store = R2FileStore.make(bucket, {
+            prefix: fileProbes.idFromName(name).toString(),
+          });
+          const file = yield* store
+            .put({ name: "upload.txt", content: request.stream, idempotencyKey: "upload" })
+            .pipe(Effect.orDie);
+          return yield* HttpServerResponse.json({ file, text: yield* probe.text(file.id) });
+        }
         const match = probeRoute.exec(path);
         if (match === null) return HttpServerResponse.text("ok");
         const [, name = "", action, rows = "0"] = match;
@@ -245,7 +268,13 @@ export default class ProbeWorker extends Cloudflare.Worker<ProbeWorker>()(
     // tracing API, they stay Effect-local, and the suite checks that tracing changes nothing else. Every
     // event's tracer is wrapped to record what it ended (`RecordedSpans`), registered after Cloudflare's.
     Effect.provide(RecordedSpans.layer),
-    Effect.provide([AgentProbeLive, SessionProbeLive, ReadOnlyProbeLive, Cloudflare.Telemetry()]),
+    Effect.provide([
+      AgentProbeLive,
+      SessionProbeLive,
+      ReadOnlyProbeLive,
+      Cloudflare.Telemetry(),
+      Cloudflare.R2.ReadWriteBucketBinding,
+    ]),
   ),
 ) {}
 

@@ -106,6 +106,44 @@ CMD ["sleep", "infinity"]
 
 Containers start as `standard-1` and stop after 30 idle minutes, which loses their files; `CloudflareSandbox.layer(box, { instance, idleTimeout })` changes both. [`examples/cloudflare-sandbox`](https://github.com/julianarchila/effect-durable-harness/tree/main/examples/cloudflare-sandbox) is the smallest complete app.
 
+## Files
+
+`R2FileStore` is the Session's [`FileStore`](https://github.com/julianarchila/effect-durable-harness/tree/main/packages/files) on R2. One bucket serves every Session: each keeps its files under its object's id.
+
+```ts
+import * as R2FileStore from "@effect-durable-harness/cloudflare/R2FileStore";
+import * as FileStore from "@effect-durable-harness/files/FileStore";
+
+export const Uploads = Cloudflare.R2.Bucket("Uploads");
+
+export const SessionLive = Session.make(
+  Effect.gen(function* () {
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Uploads);
+    const agent = yield* Host.agent(
+      ChatHarness.layer().pipe(Layer.provideMerge(R2FileStore.layer(bucket))),
+    );
+    return Effect.gen(function* () {
+      const host = yield* agent.start;
+      return host.methods<SessionMethods>({ destroy: () => host.destroy(FileStore.destroy) });
+    });
+  }),
+).pipe(Layer.provide(Cloudflare.R2.ReadWriteBucketBinding));
+```
+
+A Worker reaches the same files without waking the object, for an upload or a download:
+
+```ts
+const upload = (name: string) =>
+  FileHttp.upload().pipe(
+    Effect.provideService(
+      FileStore.FileStore,
+      R2FileStore.make(bucket, { prefix: sessions.idFromName(name).toString() }),
+    ),
+  );
+```
+
+A file is one object, with its name and type as the object's metadata. One whose length is known (`size`, or a request's `Content-Length`) streams to R2 as it arrives. One of unknown length is read 5 MiB at a time: a plain `put` when it fits in one piece, a multipart upload otherwise.
+
 ## More
 
 [`examples/cloudflare-chat`](https://github.com/julianarchila/effect-durable-harness/tree/main/examples/cloudflare-chat) adds tools, a session socket and a React client. See the [repository README](https://github.com/julianarchila/effect-durable-harness#readme) for more.

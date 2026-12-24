@@ -1,9 +1,22 @@
 {
   "name": "@effect-durable-harness/sandbox",
   "version": "0.0.0",
-  "private": true,
   "description": "Sandboxes for @effect-durable-harness/core: durable commands and programs that call the harness's tools.",
+  "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
+  "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/julianarchila/effect-durable-harness.git",
+    "directory": "packages/sandbox"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.js.map",
+    "dist/**/*.d.ts",
+    "dist/**/*.d.ts.map",
+    "src/**/*.ts"
+  ],
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -12,6 +25,15 @@
       "import": "./src/*.ts"
     },
     "./internal/*": null
+  },
+  "publishConfig": {
+    "exports": {
+      "./*": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      },
+      "./internal/*": null
+    }
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -28,6 +50,6 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "effect": "^4.1.0"
+    "effect": "^4.1.4"
   }
 }

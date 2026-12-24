@@ -295,7 +295,7 @@
         "vitest": "catalog:",
       },
       "peerDependencies": {
-        "effect": "^4.1.0",
+        "effect": "^4.1.4",
       },
     },
     "packages/sandbox-cloudflare": {
@@ -315,9 +315,9 @@
         "typescript": "catalog:",
       },
       "peerDependencies": {
-        "@alchemy.run/cloudflare": "2.0.0-beta.87",
-        "alchemy": "2.0.0-beta.87",
-        "effect": "^4.1.0",
+        "@alchemy.run/cloudflare": "^2.0.0-beta.87",
+        "alchemy": "^2.0.0-beta.87",
+        "effect": "^4.1.4",
       },
     },
     "tools/oxlint/durable": {

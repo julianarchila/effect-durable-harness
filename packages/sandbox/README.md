@@ -1,6 +1,10 @@
 # @effect-durable-harness/sandbox
 
-A sandbox for a Session's tools: a `bash` tool whose commands outlive restarts, and programs that call your tools. Not published yet.
+A sandbox for a Session's tools: a `bash` tool whose commands outlive restarts, and programs that call your tools.
+
+```sh
+npm install @effect-durable-harness/sandbox @effect-durable-harness/core effect
+```
 
 ```ts
 import * as SandboxTools from "@effect-durable-harness/sandbox/Tools";
@@ -20,4 +24,4 @@ export const Sandbox = SandboxTools.extension({
 
 Every conversation of a Session shares its sandbox. The image needs `sh`, `python3` and `setsid`, and an init such as `tini` as its first process, or ended commands stay as zombies.
 
-On Cloudflare, use `@effect-durable-harness/sandbox-cloudflare`. [`examples/cloudflare-sandbox`](../../examples/cloudflare-sandbox) has the whole wiring.
+On Cloudflare, use [`@effect-durable-harness/sandbox-cloudflare`](https://github.com/julianarchila/effect-durable-harness/tree/main/packages/sandbox-cloudflare).

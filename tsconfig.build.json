@@ -18,6 +18,12 @@
     },
     {
       "path": "packages/rivet/tsconfig.build.json"
+    },
+    {
+      "path": "packages/sandbox/tsconfig.build.json"
+    },
+    {
+      "path": "packages/sandbox-cloudflare/tsconfig.build.json"
     }
   ]
 }

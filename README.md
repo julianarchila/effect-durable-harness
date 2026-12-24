@@ -14,14 +14,16 @@ The harness core is heavily inspired by [`@earendil-works/pi-durable`](https://g
 
 ## Packages
 
-| Package                              | What it is                                                                                 |
-| ------------------------------------ | ------------------------------------------------------------------------------------------ |
-| `@effect-durable-harness/core`       | The kernel. Host-agnostic: it imports nothing from Cloudflare, Alchemy or any runtime.     |
-| `@effect-durable-harness/delta`      | Immutable JSON revisions and op batches, used by documents.                                |
-| `@effect-durable-harness/host`       | The engine-neutral Durable Object host, and the browser client (`SessionClient`, `react`). |
-| `@effect-durable-harness/cloudflare` | The host bound to Cloudflare Durable Objects.                                              |
-| `@effect-durable-harness/rivet`      | The host bound to Rivet actors. Experimental, and not published to npm.                    |
-| `@effect-durable-harness/opencode`   | The `Models` service on `@opencode/ai`.                                                    |
+| Package                                      | What it is                                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `@effect-durable-harness/core`               | The kernel. Host-agnostic: it imports nothing from Cloudflare, Alchemy or any runtime.     |
+| `@effect-durable-harness/delta`              | Immutable JSON revisions and op batches, used by documents.                                |
+| `@effect-durable-harness/host`               | The engine-neutral Durable Object host, and the browser client (`SessionClient`, `react`). |
+| `@effect-durable-harness/cloudflare`         | The host bound to Cloudflare Durable Objects.                                              |
+| `@effect-durable-harness/rivet`              | The host bound to Rivet actors. Experimental, and not published to npm.                    |
+| `@effect-durable-harness/opencode`           | The `Models` service on `@opencode/ai`.                                                    |
+| `@effect-durable-harness/sandbox`            | A sandbox for a Session's tools: a `bash` tool, and programs that call your tools.         |
+| `@effect-durable-harness/sandbox-cloudflare` | The sandbox on Cloudflare Containers.                                                      |
 
 ## Example
 

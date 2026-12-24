@@ -5,7 +5,7 @@
  * The project has no `overrides`, so the peer ranges of the tarballs are
  * resolved by npm alone. It compiles with TypeScript 5.9 and 7, imports the
  * Node-compatible entry points, and checks that `internal/*` is not exported.
- * `cloudflare` is compiled but not imported, because it needs workerd.
+ * `cloudflare` and `sandbox-cloudflare` are compiled but not imported, because they need workerd.
  */
 import { $ } from "bun";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -74,8 +74,10 @@ import * as Host from "@effect-durable-harness/host";
 import * as HostReact from "@effect-durable-harness/host/react";
 import * as Cloudflare from "@effect-durable-harness/cloudflare";
 import * as OpencodeModels from "@effect-durable-harness/opencode/OpencodeModels";
+import * as SandboxTools from "@effect-durable-harness/sandbox/Tools";
+import * as CloudflareSandbox from "@effect-durable-harness/sandbox-cloudflare/CloudflareSandbox";
 
-export const modules = [Delta, Core, Agent, Host, HostReact, Cloudflare, OpencodeModels];
+export const modules = [Delta, Core, Agent, Host, HostReact, Cloudflare, OpencodeModels, SandboxTools, CloudflareSandbox];
 `,
   );
   await Bun.write(
@@ -86,6 +88,8 @@ export const modules = [Delta, Core, Agent, Host, HostReact, Cloudflare, Opencod
   "@effect-durable-harness/core/Agent",
   "@effect-durable-harness/host",
   "@effect-durable-harness/opencode/OpencodeModels",
+  "@effect-durable-harness/sandbox/Tools",
+  "@effect-durable-harness/sandbox/Memory",
 ];
 for (const entry of entries) {
   const module = await import(entry);

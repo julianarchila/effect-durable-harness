@@ -16,6 +16,7 @@ import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Schema from "effect/Schema";
 
@@ -147,3 +148,24 @@ export const userEntryId = (view: ConversationView | null, text: string): number
         (Predicate.isString(message.content) ? message.content : "").includes(text),
     ),
   )?.id;
+
+/** A request to a session's own routes, with what it answered. */
+export const request = (
+  url: string,
+  sessionId: string,
+  method: "GET" | "PUT" | "DELETE",
+  path: string,
+  body?: Uint8Array,
+) =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient;
+    const sent = HttpClientRequest.make(method)(`${base(url)}/api/sessions/${sessionId}${path}`);
+    const response = yield* client.execute(
+      body === undefined ? sent : HttpClientRequest.bodyUint8Array(sent, body),
+    );
+    return { status: response.status, body: new Uint8Array(yield* response.arrayBuffer) };
+  }).pipe(Effect.orDie);
+
+/** A JSON body. */
+export const jsonOf = (body: Uint8Array): Schema.Json =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(new TextDecoder().decode(body));

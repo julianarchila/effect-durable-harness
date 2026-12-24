@@ -247,8 +247,14 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
-.activity {
+.side {
   border-left: 1px solid var(--line);
+  background: var(--panel);
+  overflow-y: auto;
+}
+
+.side .activity + .activity {
+  border-top: 1px solid var(--line);
 }
 
 .activity h2 {
@@ -471,13 +477,13 @@ pre {
   }
 
   .sidebar,
-  .activity {
+  .side {
     border: 0;
     border-bottom: 1px solid var(--line);
     max-height: 160px;
   }
 
-  .activity {
+  .side {
     order: 4;
   }
 
@@ -543,4 +549,77 @@ pre {
 
 .page:hover {
   color: var(--text);
+}
+
+/* Attached files, commands and tables. */
+.attached {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.composer .attached {
+  margin: 0 0 8px;
+}
+
+.chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.file {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.file a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.file-size {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.call .command {
+  max-height: 260px;
+  overflow: auto;
+  margin: 6px 0 0;
+}
+
+.table {
+  overflow-x: auto;
+}
+
+.markdown * + .table,
+.markdown .table + * {
+  margin-top: 8px;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.markdown th,
+.markdown td {
+  border-bottom: 1px solid var(--line);
+  /* A wide table scrolls; it does not split its words. */
+  overflow-wrap: normal;
+  padding: 4px 14px 4px 0;
+  text-align: left;
+}
+
+.markdown .right {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }

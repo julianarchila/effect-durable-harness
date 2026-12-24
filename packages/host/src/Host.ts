@@ -24,7 +24,7 @@ import {
   StorageRequestError,
 } from "@effect-durable-harness/core/AgentStorage";
 import { EntryNotVisible } from "@effect-durable-harness/core/ContextView";
-import { Harness } from "@effect-durable-harness/core/Harness";
+import { Harness, type HarnessError } from "@effect-durable-harness/core/Harness";
 import { ConversationId, ROOT_CONVERSATION_ID } from "@effect-durable-harness/core/Ids";
 import { IdleTimers } from "@effect-durable-harness/core/IdleTimers";
 import { Session } from "@effect-durable-harness/core/Session";
@@ -54,6 +54,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -63,6 +64,7 @@ import type { AgentRpc } from "./internal/agentRpc.ts";
 import * as AlarmStore from "./internal/alarmStore.ts";
 import * as AlarmGuard from "./internal/alarmGuard.ts";
 import { ConversationNotFound, RequestConflict } from "./internal/errors.ts";
+import { REFUSED_CLOSE_CODE } from "./SessionProtocol.ts";
 import * as SocketModule from "./internal/socket.ts";
 import * as ObjectTelemetry from "./internal/telemetry.ts";
 import * as EventTracer from "./internal/tracer.ts";
@@ -583,6 +585,23 @@ export interface Instance<C, ROut, Socket> {
    * commit. Keeps the application's code off the engine's own state.
    */
   readonly abort: (reason: string) => Effect.Effect<void>;
+  /**
+   * Deletes the Session for good: aborts the work of every conversation, background work included, so parked tools
+   * are cancelled; runs `release`, which frees what the Session holds outside its storage (`Sandbox.destroy`)
+   * while its documents can still be read; then closes the Session and its sockets, erases the object's storage, the
+   * application's own tables included, and resets the instance.
+   *
+   * Storage goes last: a crash or a failure before it leaves the Session and its references, so call it again until it
+   * succeeds; `release` may therefore run more than once. A failure of `release` leaves the Session open, with its
+   * work aborted. Input that arrives meanwhile can still start work, so stop admitting it first.
+   *
+   * The object's name is not retired: the next event it gets starts an empty Session. Clients of the session socket
+   * are closed with `REFUSED_CLOSE_CODE`, so they do not reconnect and make one. Never call it from the Session's own
+   * tools or tasks: it waits for them to end.
+   */
+  readonly destroy: <E = never>(
+    release?: Effect.Effect<void, E, InstanceServices<ROut>>,
+  ) => Effect.Effect<void, E | HarnessError | ReadOnlySession>;
   /** The instance's services, for `Effect.provideContext` when a method's code requires them. */
   readonly context: Context.Context<InstanceServices<ROut>>;
   /**
@@ -744,6 +763,24 @@ export const bindAgent =
               yield* Effect.addFinalizer((exit) =>
                 Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void,
               );
+              // The Session is over once this starts, so the instance resets however it ends.
+              const end = Effect.gen(function* () {
+                for (const open of yield* engine.sockets) {
+                  yield* open.close(REFUSED_CLOSE_CODE, "destroyed");
+                }
+                yield* Scope.close(scope, Exit.void);
+                yield* engine.erase;
+              }).pipe(
+                Effect.ensuring(
+                  engine.waitUntil(
+                    Effect.andThen(
+                      Effect.sleep(DESTROY_RESET_DELAY),
+                      engine.abort("durable: the Session was destroyed"),
+                    ),
+                  ),
+                ),
+                Effect.uninterruptible,
+              );
               const started: Instance<C, ROut, Socket> = {
                 harness,
                 session,
@@ -752,6 +789,21 @@ export const bindAgent =
                     ? noConnections
                     : SocketModule.typed(config.connection)(socket.handle),
                 abort: engine.abort,
+                destroy: (release) =>
+                  abortAll(harness).pipe(
+                    Effect.andThen(
+                      release === undefined
+                        ? Effect.void
+                        : // SAFETY: `instance` holds the agent Layer's outputs, `InstanceServices<ROut>`; TypeScript
+                          // cannot reduce them over the type parameter.
+                          Effect.provideContext(
+                            release,
+                            instance as Context.Context<InstanceServices<ROut>>,
+                          ),
+                    ),
+                    Effect.andThen(end),
+                    Effect.withSpan("durable.host.destroy"),
+                  ),
                 // The agent Layer's outputs only: no `Scope`, tracer or event context that would replace a call's.
                 context: instance,
                 methods: (methods) =>
@@ -768,6 +820,21 @@ export const bindAgent =
         }) as HostedAgent<ROut, C, State | RuntimeContext, Socket>["start"],
       }),
     ) as never;
+
+/** Lets the answer of the call that destroyed the Session leave before the reset cuts it. */
+const DESTROY_RESET_DELAY = "100 millis";
+
+/** Aborts every conversation's work, background work included, and waits until it ended. */
+const abortAll = (harness: Harness["Service"]) =>
+  harness.conversations().pipe(
+    Stream.mapEffect((record) => harness.conversation(record.id)),
+    Stream.runForEach(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (conversation) => conversation.abort({ background: true }),
+      }),
+    ),
+  );
 
 /** The conversation a view request names: `?conversation=<id>`, the root when absent. */
 const viewConversation = (url: string): ConversationId | undefined => {

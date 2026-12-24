@@ -10,11 +10,15 @@
       "@effect-durable-harness/delta",
       "@effect-durable-harness/host",
       "@effect-durable-harness/cloudflare",
-      "@effect-durable-harness/opencode"
+      "@effect-durable-harness/opencode",
+      "@effect-durable-harness/sandbox"
     ]
   ],
   "linked": [],
   "ignore": [],
-  "privatePackages": { "version": false, "tag": false },
+  "privatePackages": {
+    "version": false,
+    "tag": false
+  },
   "updateInternalDependencies": "patch"
 }

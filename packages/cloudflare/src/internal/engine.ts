@@ -71,6 +71,13 @@ export const adapter: EngineAdapter<
         keepAwake: Effect.forever(Effect.sleep(KEEP_AWAKE_TIMER_MS)),
         waitUntil: (effect) => Effect.provide(state.waitUntil(effect), platform),
         abort: (reason) => Effect.provide(state.abort(reason), platform),
+        // The alarm goes first: `deleteAll` drops it only from a later compatibility date on. A reset drops what the
+        // output gate has not flushed, so the deletion is synced before it returns.
+        erase: attempt("Failed to erase the storage", async () => {
+          await storage.deleteAlarm();
+          await storage.deleteAll();
+          await storage.sync();
+        }),
         onStop: () => Effect.void,
         upgrade: Cloudflare.upgrade().pipe(
           Effect.map(([response, accepted]) => [response, socket(accepted)] as const),

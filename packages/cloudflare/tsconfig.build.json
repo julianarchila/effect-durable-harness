@@ -22,6 +22,9 @@
     },
     {
       "path": "../host/tsconfig.build.json"
+    },
+    {
+      "path": "../sandbox/tsconfig.build.json"
     }
   ]
 }

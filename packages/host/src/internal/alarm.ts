@@ -36,7 +36,9 @@ export const earlyAlarm = ({ now, current, keepAliveMs }: AlarmInput): AlarmActi
  * - active work, or work due now: the keep-alive, or a sleep's deadline before it. Due work runs in memory once
  *   scheduling is resumed; the alarm only covers a crash before it does. A sleep that comes due while other work
  *   is active needs the alarm too: with the host's wakeups the kernel arms no timer for it.
- * - otherwise the next deadline, exactly: a Session that only sleeps keeps no keep-alive.
+ * - otherwise the next deadline, or the earlier alarm the object still has: when it fires, the next one is set at the
+ *   deadline. Moving it later would only have the next activity bring it back, and on Cloudflare a commit that brings
+ *   the alarm forward waits for the platform's alarm service: some 80 ms on each tool call of a sandbox's program.
  * - otherwise no alarm.
  */
 export const plan = (input: AlarmInput & { readonly wake: Wake }): AlarmAction => {
@@ -50,7 +52,9 @@ export const plan = (input: AlarmInput & { readonly wake: Wake }): AlarmAction =
     return earlyAlarm({ ...input, keepAliveMs });
   }
   if (next !== undefined) {
-    return Option.isSome(current) && current.value === next ? keep : { _tag: "Set", at: next };
+    return Option.isSome(current) && current.value > now && current.value <= next
+      ? keep
+      : { _tag: "Set", at: next };
   }
   return Option.isSome(current) ? { _tag: "Delete" } : keep;
 };

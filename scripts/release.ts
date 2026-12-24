@@ -1,7 +1,8 @@
 /**
  * Publishes the packed packages to npm, in dependency order. A version that
  * is already on npm is skipped, so the script is safe to run on every push to
- * `main`: it publishes only after `changeset version` bumps the versions.
+ * `main`: it publishes only after `changeset version` bumps the versions. A new package
+ * waits at 0.0.0 for that too: the versions it depends on may not have what it needs.
  *
  * It publishes the tarballs of `pack:local`, never the package directories,
  * whose `package.json` still has `catalog:` ranges and `exports` pointing at
@@ -23,6 +24,10 @@ for (const pkg of packages) {
   const tarball = join(packs, pkg.file);
   const manifest = JSON.parse(await $`tar -xzOf ${tarball} package/package.json`.text());
   const spec = `${manifest.name}@${manifest.version}`;
+  if (manifest.version === "0.0.0") {
+    console.log(`${spec} waits for its first version, skipping`);
+    continue;
+  }
   if (await isPublished(spec)) {
     console.log(`${spec} is already on npm, skipping`);
     continue;

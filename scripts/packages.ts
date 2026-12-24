@@ -7,5 +7,6 @@ export const packages = [
   { directory: "packages/durable", file: "effect-durable-harness-core.tgz" },
   { directory: "packages/opencode", file: "effect-durable-harness-opencode.tgz" },
   { directory: "packages/host", file: "effect-durable-harness-host.tgz" },
+  { directory: "packages/sandbox", file: "effect-durable-harness-sandbox.tgz" },
   { directory: "packages/cloudflare", file: "effect-durable-harness-cloudflare.tgz" },
 ] as const;

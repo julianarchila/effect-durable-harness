@@ -53,7 +53,8 @@
   "dependencies": {
     "@effect-durable-harness/core": "workspace:*",
     "@effect-durable-harness/delta": "workspace:*",
-    "@effect-durable-harness/host": "workspace:*"
+    "@effect-durable-harness/host": "workspace:*",
+    "@effect-durable-harness/sandbox": "workspace:*"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "catalog:",

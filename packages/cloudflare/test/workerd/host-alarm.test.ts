@@ -33,7 +33,7 @@ const stack = beforeAll(deploy(Stack), { timeout: 300_000 });
 afterAll.skipIf(!!process.env.NO_DESTROY)(destroy(Stack), { timeout: 300_000 });
 
 test(
-  "a Session that only sleeps holds the alarm at its deadline, with no keep-alive",
+  "a Session that only sleeps has an alarm by its deadline: the one its activity left, or the deadline",
   Effect.gen(function* () {
     const { url } = yield* stack;
     const name = objectName("alarm-sleep");
@@ -43,7 +43,8 @@ test(
       state(url, name),
       (current) => current.nextWakeAt === at && !current.activeWork,
     );
-    expect(settledState.alarm).toBe(at);
+    expect(settledState.alarm).toBeGreaterThan(settledState.now);
+    expect(settledState.alarm).toBeLessThanOrEqual(at);
   }),
 );
 

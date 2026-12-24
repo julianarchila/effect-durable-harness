@@ -180,6 +180,12 @@ export const adapter: EngineAdapter<TestObject | RuntimeContext, FakeSocket> = {
         ),
         waitUntil: (effect) => Effect.asVoid(Effect.forkDetach(effect)),
         abort: (reason) => Effect.sync(() => void world.aborts.push(reason)),
+        erase: Effect.gen(function* () {
+          const tables = yield* world.sql<{ name: string }>`SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`;
+          for (const { name } of tables) yield* world.sql`DROP TABLE ${world.sql(name)}`;
+          world.alarm = undefined;
+        }).pipe(Effect.orDie),
         onStop: (effect) => Effect.sync(() => void world.stops.push(effect)),
         upgrade: Effect.sync(() => {
           const socket: FakeSocket = {

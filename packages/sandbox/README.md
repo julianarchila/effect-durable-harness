@@ -18,6 +18,6 @@ export const Sandbox = SandboxTools.extension({
 - `SandboxProvider` and `Posix`: to add a platform. `Posix.handle` needs only a function that runs a program to its end.
 - `Memory`: sandboxes for tests, with no container.
 
-Every conversation of a Session shares its sandbox. The image needs `sh`, `python3` and `setsid`.
+Every conversation of a Session shares its sandbox. The image needs `sh`, `python3` and `setsid`, and an init such as `tini` as its first process, or ended commands stay as zombies.
 
 On Cloudflare, use `@effect-durable-harness/sandbox-cloudflare`. [`examples/cloudflare-sandbox`](../../examples/cloudflare-sandbox) has the whole wiring.

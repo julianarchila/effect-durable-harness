@@ -587,7 +587,7 @@ export interface Instance<C, ROut, Socket> {
   readonly abort: (reason: string) => Effect.Effect<void>;
   /**
    * Deletes the Session for good: aborts the work of every conversation, background work included, so parked tools
-   * are cancelled; runs `release`, which frees what the Session holds outside its storage (`Sandbox.destroyAll`)
+   * are cancelled; runs `release`, which frees what the Session holds outside its storage (`Sandbox.destroy`)
    * while its documents can still be read; then closes the Session and its sockets, erases the object's storage, the
    * application's own tables included, and resets the instance.
    *

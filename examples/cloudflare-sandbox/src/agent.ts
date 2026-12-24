@@ -1,5 +1,5 @@
 /**
- * The example's agent: `bash` over the conversation's sandbox, whose programs call the sensor tools. The model
+ * The example's agent: `bash` over the Session's sandbox, whose programs call the sensor tools. The model
  * never sees those tools (`callers: ["tools"]`): it reaches them by writing a program.
  */
 import * as Harness from "@effect-durable-harness/core/Harness";

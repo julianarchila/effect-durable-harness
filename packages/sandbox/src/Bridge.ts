@@ -66,7 +66,8 @@ export class BridgeSecret extends Context.Service<
 const payload = (taskId: TaskId) => new TextEncoder().encode(`sandbox.bridge:${taskId}`);
 
 /**
- * `BridgeSecret` from a secret the host keeps: the same one across restarts, or running processes are refused.
+ * `BridgeSecret` from a secret the host keeps. One per Session, since a token names only a task, and tasks have the same
+ * ids in every Session. The same one across restarts, or running processes are refused.
  *
  * @category layers
  * @since 0.0.0

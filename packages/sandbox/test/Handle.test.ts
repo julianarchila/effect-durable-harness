@@ -200,6 +200,17 @@ describe("Posix", () => {
     }),
   );
 
+  it.live("starts a command whose first spawn was cut off before its process", () =>
+    Effect.gen(function* () {
+      const handle = yield* local();
+      const id = nextId();
+      yield* handle.exec(`mkdir -p /tmp/harness/runs/${id}`);
+      yield* handle.spawn(command(id, "echo hello"));
+      yield* exited(handle, id);
+      assert.strictEqual((yield* handle.output(id, 100)).text, "hello\n");
+    }),
+  );
+
   it.live("ends what the command started too", () =>
     Effect.gen(function* () {
       const handle = yield* local();

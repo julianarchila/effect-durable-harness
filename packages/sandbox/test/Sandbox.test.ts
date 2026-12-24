@@ -13,7 +13,7 @@ import * as Signal from "@effect-durable-harness/core/Signal";
 import * as Bridge from "../src/Bridge.ts";
 import * as Memory from "../src/Memory.ts";
 import * as Sandbox from "../src/Sandbox.ts";
-import { SandboxProvider, type Handle } from "../src/SandboxProvider.ts";
+import { SandboxError, SandboxProvider, Unavailable, type Handle } from "../src/SandboxProvider.ts";
 import * as Tools from "../src/Tools.ts";
 import {
   SecretLive,
@@ -483,6 +483,40 @@ describe("Sandbox", () => {
     }),
   );
 
+  it.live(
+    "an answer the platform fails to give is asked for again, and the process kept",
+    () =>
+      Effect.gen(function* () {
+        const failed = new Set<string>();
+        /** Fails the first use of each operation, once it did its work: the answer is what was lost. */
+        const once = <A>(name: string, effect: Effect.Effect<A, SandboxError>) =>
+          Effect.tap(effect, () =>
+            failed.has(name)
+              ? Effect.void
+              : Effect.andThen(
+                  Effect.sync(() => failed.add(name)),
+                  Effect.fail(new SandboxError({ reason: new Unavailable({ message: "hiccup" }) })),
+                ),
+          );
+        const { sandboxes, openHarness } = yield* fixture({
+          around: (handle) => ({
+            spawn: (options) => once("spawn", handle.spawn(options)),
+            output: (id, maxBytes) => once("output", handle.output(id, maxBytes)),
+          }),
+        });
+        const opened = yield* openHarness;
+        const submission = yield* opened.root.submit({ type: "input", content: "sum" });
+        yield* submission.await.pipe(Effect.timeout("10 seconds"));
+        const [result] = yield* toolResults(opened.root);
+        assert.strictEqual(textOf(result), "total=129\n\n[exit code 0]");
+        assert.deepStrictEqual([...failed], ["spawn", "output"]);
+        assert.deepStrictEqual(runs, { get_readings: 3, save_note: 1 });
+        assert.strictEqual(sandboxes.made(), 1);
+        yield* opened.close;
+      }),
+    15_000,
+  );
+
   it.live("makes another sandbox when the provider no longer has the stored one", () =>
     Effect.gen(function* () {
       const { sandboxes, provider, openHarness } = yield* fixture();
@@ -492,9 +526,16 @@ describe("Sandbox", () => {
         yield* submission.await.pipe(Effect.timeout("5 seconds"));
       });
       yield* run;
-      yield* Effect.flatMap(provider.ensure("session"), provider.destroy);
+      const gone = yield* provider.ensure("session");
+      yield* provider.destroy(gone);
       assert.strictEqual(sandboxes.made(), 0);
       yield* run;
+      const kept = yield* Sandbox.forSession.pipe(
+        Effect.provideService(SandboxProvider, provider),
+        Effect.provideContext(opened.context),
+      );
+      assert.notStrictEqual(kept.ref.id, gone.id);
+      assert.strictEqual(sandboxes.made(), 1);
       const [, result] = yield* toolResults(opened.root);
       assert.strictEqual(textOf(result), "hello\n\n[exit code 0]");
       yield* opened.close;

@@ -3,7 +3,7 @@
  * `python3`; commands run with `bash` where there is one.
  *
  * A process is a process group started with `setsid`, outside the program that launched it, so it outlives its caller.
- * Its command, output, pid and exit code live in `/tmp/harness/runs/<id>`: making that directory claims the id.
+ * Its command, output, pid and exit code live in `/tmp/harness/runs/<id>`.
  */
 import type { OutputSkip } from "@effect-durable-harness/core/AgentTool";
 import * as Effect from "effect/Effect";
@@ -55,31 +55,31 @@ export type Exec = (
 const RUNS = "/tmp/harness/runs";
 
 /**
- * Stores the command (stdin), claims the id, then starts the runner detached. Arguments: id, cwd, runner. The
- * command is stored before the claim, so a caller cut off while sending it leaves the id free for its rerun.
+ * Stores the command (stdin), then starts the runner detached. Arguments: id, cwd, runner. Cut off anywhere, a rerun
+ * does it again: only one runner of an id gets past its claim.
  */
 const SPAWN = `set -u
 for program in python3 setsid; do
   command -v "$program" > /dev/null || { echo "the image has no $program" >&2; exit 1; }
 done
 d=${RUNS}/$1
-[ -d "$d" ] && { cat > /dev/null; exit 0; }
-mkdir -p ${RUNS} || exit 1
+[ -e "$d/started" ] && { cat > /dev/null; exit 0; }
+mkdir -p "$d" || exit 1
 t=$(mktemp -d ${RUNS}/.new.XXXXXX) || exit 1
 cat > "$t/cmd" && printf %s "$3" > "$t/run.sh" || exit 1
-mkdir "$d" 2>/dev/null || { rm -rf "$t"; exit 0; }
 mv "$t/cmd" "$t/run.sh" "$d" && rmdir "$t" || exit 1
 HARNESS_RUN_DIR="$d" HARNESS_CWD="\${2:-$PWD}" setsid sh "$d/run.sh" > /dev/null 2>&1 < /dev/null &
 exit 0`;
 
 /**
- * Records its pid, runs the command, records its exit code and posts it to the bridge. It looks for `killed` once its
- * pid is there, and `KILL` looks for the pid once `killed` is there, so one always sees the other.
+ * Claims the id, records its pid, runs the command, records its exit code and posts it to the bridge. It looks for
+ * `killed` once its pid is there, and `KILL` looks for the pid once `killed` is there, so one always sees the other.
  *
  * Python loads what the report needs while the command runs: on Cloudflare its first start after some 15 s took about
  * 10 s, which delayed every exit.
  */
-const RUNNER = `echo $$ > "$HARNESS_RUN_DIR/pid.new" && mv "$HARNESS_RUN_DIR/pid.new" "$HARNESS_RUN_DIR/pid"
+const RUNNER = `mkdir "$HARNESS_RUN_DIR/started" 2>/dev/null || exit
+echo $$ > "$HARNESS_RUN_DIR/pid.new" && mv "$HARNESS_RUN_DIR/pid.new" "$HARNESS_RUN_DIR/pid"
 [ -e "$HARNESS_RUN_DIR/killed" ] && exit
 python3 - <<'PY'
 import os, shutil, subprocess
@@ -124,12 +124,12 @@ if [ -f "$d/pid" ]; then
   # A killed runner stays a zombie when the image's first process reaps none, and \`kill -0\` still finds it.
   kill -0 "$pid" 2>/dev/null && ! grep -q ') Z' "/proc/$pid/stat" 2>/dev/null && { echo running; exit 0; }
 elif [ ! -e "$d/killed" ]; then
-  # Claimed, with its runner about to start.
+  # Its runner is about to start.
   echo running; exit 0
 fi
 echo "exited -1"`;
 
-/** Claims the id of a process that has not started, so it never does. */
+/** One that has not started finds `killed`, and never does. */
 const KILL = `d=${RUNS}/$1
 mkdir -p "$d" && : > "$d/killed" || exit 1
 [ -f "$d/exit" ] && exit 0

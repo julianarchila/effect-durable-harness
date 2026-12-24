@@ -2,8 +2,9 @@
  * The sandbox's tools. `extension` is the usual entry: a `bash` tool over the Session's sandbox and the tools its
  * programs may call. `bash` is its part, for an agent that composes its own.
  *
- * A command is a durable run: the call holds nothing while it waits, and survives restarts. With program tools, the sandbox gets a client (`harness_tools` for Python,
- * `call-tool` for the shell) whose calls reach those tools through the bridge.
+ * A command is a durable run: the call holds nothing while it waits, and survives restarts. With program tools, the
+ * sandbox gets a client (`harness_tools` for Python, `call-tool` for the shell) whose calls reach those tools through
+ * the bridge.
  */
 import * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Extension from "@effect-durable-harness/core/Extension";

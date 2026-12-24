@@ -128,6 +128,9 @@ export const make = (
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sandboxes = new Map<string, SandboxState>();
+    /** The sandbox of each key: a key whose sandbox was destroyed gets another, with an id of its own. */
+    const idOf = new Map<string, string>();
+    let made = 0;
     const spawned = new Map<string, number>();
     let serve: Serve | undefined;
 
@@ -241,8 +244,14 @@ export const make = (
         bridgeUrl: BRIDGE_URL,
         ensure: (key) =>
           Effect.sync(() => {
-            if (!sandboxes.has(key)) sandboxes.set(key, { files: new Map(), runs: new Map() });
-            return { provider: "memory", id: key };
+            const existing = idOf.get(key);
+            if (existing !== undefined && sandboxes.has(existing)) {
+              return { provider: "memory", id: existing };
+            }
+            const id = `${key}-${++made}`;
+            idOf.set(key, id);
+            sandboxes.set(id, { files: new Map(), runs: new Map() });
+            return { provider: "memory", id };
           }),
         connect: (ref) =>
           Effect.gen(function* () {

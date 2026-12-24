@@ -17,6 +17,7 @@ import * as AgentTool from "@effect-durable-harness/core/AgentTool";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { BridgeSecret, PATH_PREFIX } from "../Bridge.ts";
 import * as Sandbox from "../Sandbox.ts";
@@ -24,7 +25,7 @@ import { SandboxProvider, type Handle } from "../SandboxProvider.ts";
 import { EXIT_KEY, ExitSignal } from "./exit.ts";
 import type { ProgramTools } from "./programTools.ts";
 
-export interface RunOptions {
+export interface Command {
   /** A shell script. */
   readonly command: string;
   readonly cwd: string | undefined;
@@ -35,11 +36,17 @@ export interface RunOptions {
   readonly maxOutputBytes: number;
 }
 
+/** How many times in a row the sandbox did not answer. */
+const failures = Schema.Number;
+
 /** What the run parked with: before its process started, or after how many checks that found it running. */
 const RunCheckpoint = Schema.Union([
-  Schema.TaggedStruct("Starting", {}),
-  Schema.TaggedStruct("Waiting", { checks: Schema.Number }),
+  Schema.TaggedStruct("Starting", { failures }),
+  Schema.TaggedStruct("Waiting", { failures, checks: Schema.Number }),
 ]);
+
+/** After this many failures in a row, some 30 s, the call fails. */
+const MAX_FAILURES = 5;
 type RunCheckpoint = typeof RunCheckpoint.Type;
 const decodeCheckpoint = Schema.decodeUnknownOption(RunCheckpoint);
 
@@ -54,17 +61,39 @@ type RunDetails = typeof RunDetails.Type;
 const runId = (call: AgentTool.Call) => call.key("run").replace(/[^A-Za-z0-9_-]/gu, "_");
 
 /** Starts or resumes the run of `call`. */
-export const run = Effect.fnUntraced(function* (call: AgentTool.Call, options: RunOptions) {
+export const run = Effect.fnUntraced(function* (call: AgentTool.Call, options: Command) {
   const now = yield* Clock.currentTimeMillis;
   const parked = Option.getOrUndefined(decodeCheckpoint(call.checkpoint));
   if (parked === undefined) {
     if (options.tools !== undefined) yield* call.admit({ tools: [...options.tools.names] });
     return AgentTool.sleep({
-      checkpoint: { _tag: "Starting" } satisfies RunCheckpoint,
+      checkpoint: { _tag: "Starting", failures: 0 } satisfies RunCheckpoint,
       wakeAt: now,
     });
   }
+  return yield* resume(call, parked, options).pipe(
+    // The process may be running: the call tries again later instead of leaving it behind.
+    Effect.catchReason("SandboxError", "Unavailable", (_reason, error) =>
+      parked.failures === MAX_FAILURES
+        ? Effect.andThen(Effect.ignore(cancel(call)), Effect.fail(error))
+        : Effect.succeed(
+            AgentTool.sleep({
+              checkpoint: {
+                ...parked,
+                failures: parked.failures + 1,
+              } satisfies RunCheckpoint,
+              wakeAt: now + 1_000 * 2 ** parked.failures,
+            }),
+          ),
+    ),
+  );
+});
 
+const resume = Effect.fnUntraced(function* (
+  call: AgentTool.Call,
+  parked: RunCheckpoint,
+  options: Command,
+) {
   const sandbox = yield* Sandbox.forCall(call);
   const id = runId(call);
   if (parked._tag === "Starting") yield* start(call, sandbox, id, options);
@@ -88,24 +117,28 @@ export const run = Effect.fnUntraced(function* (call: AgentTool.Call, options: R
 
   const checks = parked._tag === "Starting" ? 0 : parked.checks + 1;
   yield* call.details({ runId: id, status: "running" } satisfies RunDetails);
+  const now = yield* Clock.currentTimeMillis;
   return AgentTool.sleep({
-    checkpoint: { _tag: "Waiting", checks } satisfies RunCheckpoint,
+    checkpoint: { _tag: "Waiting", failures: 0, checks } satisfies RunCheckpoint,
     signals: [ExitSignal.key(EXIT_KEY)],
     wakeAt: now + options.checkAfterMs * 2 ** Math.min(checks, 3),
   });
 });
 
-/** Ends the process of an aborted call, or keeps it from starting. */
-export const cancel = Effect.fnUntraced(function* (call: AgentTool.Call) {
-  const sandbox = yield* Sandbox.existing(call);
-  if (Option.isSome(sandbox)) yield* sandbox.value.kill(runId(call));
-});
+/** Ends the process of an aborted call, or keeps it from starting. Tried a few times: nothing ends it later. */
+export const cancel = Effect.fnUntraced(
+  function* (call: AgentTool.Call) {
+    const sandbox = yield* Sandbox.existing(call);
+    if (Option.isSome(sandbox)) yield* sandbox.value.kill(runId(call));
+  },
+  Effect.retry({ schedule: Schedule.exponential("200 millis"), times: 4 }),
+);
 
 const start = Effect.fnUntraced(function* (
   call: AgentTool.Call,
   sandbox: Handle,
   id: string,
-  { command, cwd, tools }: RunOptions,
+  { command, cwd, tools }: Command,
 ) {
   const provider = yield* SandboxProvider;
   const secret = yield* BridgeSecret;
@@ -133,7 +166,7 @@ const finish = Effect.fnUntraced(function* (
   sandbox: Handle,
   id: string,
   exitCode: number,
-  options: RunOptions,
+  options: Command,
 ) {
   const { text, skipped } = yield* sandbox.output(id, options.maxOutputBytes);
   yield* call.output(text, skipped);

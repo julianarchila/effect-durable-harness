@@ -1,5 +1,17 @@
 # @effect-durable-harness/core
 
+## 0.4.0
+
+### Minor Changes
+
+- c6a9c1b: A tool call can admit nested calls from outside: it declares which tools outside callers may run under it with `ToolContext.admit`, and the host runs one with `Harness.executeTool(parent, name, args, { key })`, which returns the nested call's handle while the parent is live and not settling, parked or running.
+- ecd5f47: A sleep takes `wakeAt` beside `until` (`Task.sleep`, `AgentTool.sleep`, a `beforeTool` gate's `sleep`): at `wakeAt` the task wakes with `time` and no key expires, so it can check on something and sleep on the same keys again, and a later delivery is still `delivered`. `until` keeps giving up on the keys, and wins when both are due. The host wakeup, `Harness.inspect` and the task graph show `wakeAt`. What a sleep waits for is one type, `Task.SleepFor`, which `Task.SleepOptions` and `AgentTool.ToolSleep` extend and `Hook.GateSleep` names.
+
+### Patch Changes
+
+- 24beb59: Two JSON values with equal arrays compare equal. A nested call or keyed task made again with the same key and arguments that contain an array is found again instead of failing with `InvalidNestedCall`, and a phase that returns the same checkpoint with an array in it faults for no durable progress.
+- @effect-durable-harness/delta@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes

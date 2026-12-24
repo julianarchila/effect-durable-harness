@@ -1,6 +1,6 @@
 {
   "name": "@effect-durable-harness/sandbox",
-  "version": "0.0.0",
+  "version": "0.4.0",
   "description": "Sandboxes for @effect-durable-harness/core: durable commands and programs that call the harness's tools.",
   "homepage": "https://github.com/julianarchila/effect-durable-harness#readme",
   "bugs": "https://github.com/julianarchila/effect-durable-harness/issues",

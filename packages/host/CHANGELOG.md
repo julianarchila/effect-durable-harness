@@ -1,5 +1,20 @@
 # @effect-durable-harness/host
 
+## 0.4.0
+
+### Minor Changes
+
+- 858afb0: `host.destroy(release?)` deletes a Session: it aborts its work, runs `release` for what the Session holds outside its storage, closes it, erases the object's storage and resets the instance. An `Engine` of your own needs the new `erase`, which deletes the object's storage.
+
+### Patch Changes
+
+- 858afb0: A Session that only sleeps keeps the earlier alarm its last activity left, instead of moving it to its deadline. It may wake once before the deadline, and a commit that follows no longer waits for the alarm service (about 80 ms on Cloudflare).
+- Updated dependencies [c6a9c1b]
+- Updated dependencies [24beb59]
+- Updated dependencies [ecd5f47]
+  - @effect-durable-harness/core@0.4.0
+  - @effect-durable-harness/delta@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes

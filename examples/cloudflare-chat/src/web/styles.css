@@ -623,3 +623,11 @@ pre {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+a.chip {
+  text-decoration: none;
+}
+
+a.chip:hover {
+  border-color: var(--text);
+}

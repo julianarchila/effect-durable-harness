@@ -47,13 +47,17 @@ const accept = (request: HttpServerRequest) =>
     };
   });
 
-/** The session socket: display names, attributed prompts, a typing presence. */
-export const chatSocket = Host.socket({
+/** The session socket's options: display names, attributed prompts, a typing presence. */
+export const chatSocketOptions = {
   connection: Member,
   accept,
-  input: (member, content) => attributedPrompt(member.username, content),
+  input: (member: typeof Member.Type, content: string) =>
+    attributedPrompt(member.username, content),
   presence: Schema.Struct({ typing: Schema.Boolean }),
-});
+};
+
+/** The session socket of an engine whose sessions keep no files. */
+export const chatSocket = Host.socket(chatSocketOptions);
 
 /** The chat's own methods over a started host, for an engine whose object has more: makes sure the root exists. */
 export const sessionMethods = Effect.fnUntraced(function* (

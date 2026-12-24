@@ -51,38 +51,10 @@ export const parseScheduledInput = (text: string): string | undefined =>
 
 // ─── Files ─────────────────────────────────────────────────────────────────
 
-/** Where the sandbox keeps the files people upload and download. */
-export const FILES_DIR = "/workspace";
+/** The sandbox's working directory, where the agent leaves what it makes. */
+export const WORK_DIR = "/workspace";
+/** The largest file a session takes. */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
-
-export const FileInfo = Schema.Struct({ name: Schema.String, size: Schema.Number });
-export type FileInfo = typeof FileInfo.Type;
-export const Files = Schema.Array(FileInfo);
-
-/** A name in `FILES_DIR`, or undefined: no directories, no hidden files. */
-export const fileName = (name: string): string | undefined =>
-  name.length > 0 && name.length <= 200 && !/^[.-]|[/\\\p{Cc}\]]/u.test(name) ? name : undefined;
-
-const ATTACHED = /\n\n\[Attached: ([^\]]+)\]$/u;
-
-/** A prompt with the files its sender attached, as the model reads it: their paths on a last line. */
-export const withAttachments = (content: string, names: ReadonlyArray<string>): string =>
-  names.length === 0
-    ? content
-    : `${content}\n\n[Attached: ${names.map((name) => `${FILES_DIR}/${name}`).join(" | ")}]`;
-
-/** The text and the attached files' names of a prompt. */
-export const parseAttachments = (
-  text: string,
-): { readonly text: string; readonly files: ReadonlyArray<string> } => {
-  const match = ATTACHED.exec(text);
-  return match === null
-    ? { text, files: [] }
-    : {
-        text: text.slice(0, match.index),
-        files: (match[1] ?? "").split(" | ").map((path) => path.slice(FILES_DIR.length + 1)),
-      };
-};
 
 // ─── Invoices ──────────────────────────────────────────────────────────────
 

@@ -2,7 +2,8 @@
  * One chat session: a Durable Object holding every conversation of the session. Alchemy's
  * modular class is the contract the API Worker binds; `SessionLive` is the implementation it provides. The
  * chat itself (agent, socket, methods) is `chatSession.ts`, which `examples/rivet-chat` shares; here it also has a
- * container (`agent/office.ts`), whose files and invoices the methods below serve.
+ * container (`agent/office.ts`) and the session's files in R2 (`Uploads`), which the API Worker reads and writes
+ * without waking the object (`Api.ts`).
  *
  * The handlers and the models are provided outside the object, so they are built once per isolate, at init.
  *
@@ -12,6 +13,8 @@
 import * as AgentTraces from "@effect-durable-harness/cloudflare/AgentTraces";
 import * as CloudflareSandbox from "@effect-durable-harness/cloudflare/CloudflareSandbox";
 import * as Host from "@effect-durable-harness/cloudflare/Host";
+import * as R2FileStore from "@effect-durable-harness/cloudflare/R2FileStore";
+import * as FileStore from "@effect-durable-harness/files/FileStore";
 import * as Sandbox from "@effect-durable-harness/sandbox/Sandbox";
 import * as Telemetry from "@effect-durable-harness/core/Telemetry";
 import * as Cloudflare from "@alchemy.run/cloudflare";
@@ -19,12 +22,12 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { type FileInfo, FILES_DIR, type Invoice } from "../protocol.ts";
+import { type Invoice, MAX_FILE_BYTES } from "../protocol.ts";
 import { ChatModel } from "./agent/chat.ts";
 import { ChatLive } from "./agent/chat.live.ts";
 import { OfficeAgent } from "./agent/office.ts";
 import { InvoicesDoc } from "./agent/tools/billing.ts";
-import { type SessionMethods, chatSocket, sessionMethods } from "./chatSession.ts";
+import { type SessionMethods, chatSocketOptions, sessionMethods } from "./chatSession.ts";
 import { ModelsLive } from "./models.ts";
 
 /** The sandbox image: Python with pandas, started with no internet. */
@@ -33,25 +36,24 @@ export class Box extends Cloudflare.Container<Box>()("Box", {
   context: `${import.meta.dirname}/../../container`,
 }) {}
 
+/** Every session's files: each keeps its own under its object's id (`R2FileStore`). */
+export const Uploads = Cloudflare.R2.Bucket("Uploads");
+
+/** What the store takes, here and in the API Worker. */
+export const fileStoreOptions = { maxBytes: MAX_FILE_BYTES };
+
 export interface OfficeSessionMethods extends SessionMethods, CloudflareSandbox.Methods {
-  /** The files directly in `FILES_DIR`. */
-  readonly files: () => Effect.Effect<ReadonlyArray<FileInfo>, Sandbox.SandboxError>;
-  readonly readFile: (name: string) => Effect.Effect<Uint8Array | null, Sandbox.SandboxError>;
-  readonly writeFile: (
-    name: string,
-    content: Uint8Array,
-  ) => Effect.Effect<void, Sandbox.SandboxError>;
   readonly invoices: () => Effect.Effect<ReadonlyArray<Invoice>>;
-  /** Deletes the session, its container included. */
-  readonly destroy: () => Effect.Effect<void, Host.AgentError | Sandbox.SandboxError>;
+  /** Deletes the session, its container and its files included. */
+  readonly destroy: () => Effect.Effect<
+    void,
+    Host.AgentError | Sandbox.SandboxError | FileStore.FileStoreError
+  >;
 }
 
 export class Session extends Cloudflare.DurableObject<Session, OfficeSessionMethods>()("Session", {
   errors: [...Host.errors, ...CloudflareSandbox.errors],
 }) {}
-
-/** The files directly in `FILES_DIR`: a size, a space and a name per line. */
-const LIST = `find ${FILES_DIR} -maxdepth 1 -type f ! -name '.*' -printf '%s %f\\n' | sort -k2`;
 
 export const SessionLive = Session.make(
   Effect.gen(function* () {
@@ -59,12 +61,20 @@ export const SessionLive = Session.make(
     // init, so Alchemy binds it to the Worker.
     const keepAliveMs = yield* Config.option(Config.Int("CHAT_KEEP_ALIVE_MS")).pipe(Effect.orDie);
     const box = yield* Box;
+    const uploads = yield* Cloudflare.R2.ReadWriteBucket(Uploads);
     const model = yield* ChatModel;
     const agent = yield* Host.agent(
-      OfficeAgent.pipe(Layer.provideMerge(CloudflareSandbox.layer(box))),
+      OfficeAgent.pipe(
+        Layer.provideMerge(CloudflareSandbox.layer(box)),
+        Layer.provideMerge(R2FileStore.layer(uploads, fileStoreOptions)),
+      ),
       {
         storage: { keepAliveMs: Option.getOrUndefined(keepAliveMs) },
-        socket: chatSocket,
+        // A prompt names its files by ID; the references are read from the session's own store.
+        socket: Host.socket({
+          ...chatSocketOptions,
+          files: (_member, ids) => FileStore.resolve(ids),
+        }),
         telemetry: yield* AgentTraces.telemetry(),
       },
     );
@@ -72,24 +82,9 @@ export const SessionLive = Session.make(
     return Effect.gen(function* () {
       const host = yield* agent.start;
       const chat = yield* sessionMethods(host, model);
-      const sandbox = Effect.provideContext(Sandbox.forSession, host.context);
       return host.methods<OfficeSessionMethods>({
         ...chat,
         ...CloudflareSandbox.methods(host),
-        files: () =>
-          Effect.gen(function* () {
-            const { stdout } = yield* Effect.flatMap(sandbox, (box) => box.exec(LIST));
-            return stdout.split("\n").flatMap((line) => {
-              const at = line.indexOf(" ");
-              return at < 0 ? [] : [{ size: Number(line.slice(0, at)), name: line.slice(at + 1) }];
-            });
-          }),
-        readFile: (name) =>
-          Effect.flatMap(sandbox, (box) => box.readFile(`${FILES_DIR}/${name}`)).pipe(
-            Effect.map(Option.getOrNull),
-          ),
-        writeFile: (name, content) =>
-          Effect.flatMap(sandbox, (box) => box.writeFile(`${FILES_DIR}/${name}`, content)),
         invoices: () =>
           host.session
             .snapshot(InvoicesDoc)
@@ -97,13 +92,14 @@ export const SessionLive = Session.make(
               Effect.map(Option.match({ onNone: () => [], onSome: (doc) => doc.invoices })),
               Effect.orDie,
             ),
-        destroy: () => host.destroy(Sandbox.destroy),
+        destroy: () => host.destroy(Effect.andThen(Sandbox.destroy, FileStore.destroy)),
       });
     });
   }),
 ).pipe(
   Layer.provide(ChatLive),
   Layer.provide(ModelsLive),
+  Layer.provide(Cloudflare.R2.ReadWriteBucketBinding),
   // The GenAI spans' agent name, and the conversation's messages and tool calls on them.
   Layer.provide(Telemetry.layerGenAI({ agentName: "chat", captureContent: true })),
 );

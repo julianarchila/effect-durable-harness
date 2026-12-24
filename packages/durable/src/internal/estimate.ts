@@ -2,7 +2,14 @@
 // known and estimated at 3.5 characters a token otherwise. Compaction's `estimateContext` walks the view itself.
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import type { ImageContent, Message, SystemMessage, TextContent, Usage } from "../Message.ts";
+import {
+  type Message,
+  type SystemMessage,
+  type TextContent,
+  type Usage,
+  type UserContent,
+  fileLine,
+} from "../Message.ts";
 
 const CHARS_PER_TOKEN = 3.5;
 const ESTIMATED_IMAGE_CHARS = 4800;
@@ -49,12 +56,18 @@ const systemMessageText = (message: SystemMessage): string => {
 const contentText = (content: string | ReadonlyArray<TextContent>): string =>
   Predicate.isString(content) ? content : content.map((block) => block.text).join("\n");
 
-/** The characters of text and image content, an image counting as a fixed size. */
-const contentChars = (content: string | ReadonlyArray<TextContent | ImageContent>): number => {
+/**
+ * The characters of content: an image counts as a fixed size, and a file as its line, which is what a request
+ * holds of it unless a hook loads its bytes.
+ */
+const contentChars = (content: UserContent): number => {
   if (Predicate.isString(content)) return content.length;
   let chars = 0;
-  for (const block of content)
-    chars += block.type === "text" ? block.text.length : ESTIMATED_IMAGE_CHARS;
+  for (const block of content) {
+    if (block.type === "text") chars += block.text.length;
+    else if (block.type === "image") chars += ESTIMATED_IMAGE_CHARS;
+    else chars += fileLine(block.file).length;
+  }
   return chars;
 };
 

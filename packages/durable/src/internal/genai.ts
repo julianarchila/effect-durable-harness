@@ -6,8 +6,10 @@
 // spans and which a backend that keeps only scalar attributes (Cloudflare) can store.
 import * as Predicate from "effect/Predicate";
 import {
+  fileLine,
   getCurrentTools,
   type AssistantMessage,
+  type FileContent,
   type ImageContent,
   type Message,
   type StopReason,
@@ -111,18 +113,22 @@ interface GenAIMessage {
 /** An image is not recorded: its bytes would fill the span. */
 const IMAGE = "[image]";
 
-const contentParts = (content: string | ReadonlyArray<TextContent | ImageContent>): Array<Part> =>
+/** A block as text: an image by a mark and a file by its line, so no bytes reach a span. */
+const blockText = (block: TextContent | ImageContent | FileContent): string => {
+  if (block.type === "text") return block.text;
+  return block.type === "image" ? IMAGE : fileLine(block.file);
+};
+
+const contentParts = (
+  content: string | ReadonlyArray<TextContent | ImageContent | FileContent>,
+): Array<Part> =>
   Predicate.isString(content)
     ? [{ type: "text", content }]
-    : content.map((block) =>
-        block.type === "text"
-          ? { type: "text", content: block.text }
-          : { type: "text", content: IMAGE },
-      );
+    : content.map((block) => ({ type: "text", content: blockText(block) }));
 
-/** The text of a tool result, its images replaced. */
+/** The text of a tool result, its images and files replaced. */
 export const toolResultText = (content: ToolResultContent): string =>
-  content.map((block) => (block.type === "text" ? block.text : IMAGE)).join("\n");
+  content.map(blockText).join("\n");
 
 const contentText = (content: SystemMessage["content"]): string =>
   Predicate.isString(content) ? content : content.map((block) => block.text).join("\n");

@@ -33,7 +33,7 @@ import type { Conversation } from "../src/Harness.ts";
 import * as Hook from "../src/Hook.ts";
 import type { TaskId } from "../src/Ids.ts";
 import { LiveDoc } from "../src/Live.ts";
-import type { AssistantMessage, ToolResultMessage } from "../src/Message.ts";
+import { type AssistantMessage, FileId, type ToolResultMessage } from "../src/Message.ts";
 import { Models } from "../src/Models.ts";
 import type { EntryRecord } from "../src/Records.ts";
 import type { Submission } from "../src/Submission.ts";
@@ -1190,6 +1190,80 @@ describeEachBackend("generation hooks", (backend) => {
         );
         // The injected message was used for the request only.
         assert.isFalse(entries.some((entry) => textOf(entry.model?.[0]) === "injected"));
+        yield* harness.close;
+      }),
+    ),
+  );
+
+  it.effect("loads a file for the request's model, and the entries keep the reference", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        const setup = chatSetup();
+        const photo = {
+          id: FileId.make("file_1"),
+          name: "photo.png",
+          mediaType: "image/png",
+          size: 3,
+        };
+        const chart = { ...photo, id: FileId.make("file_2"), name: "chart.png" };
+        // Of each request: the files its messages name, and the ones whose bytes went with it.
+        const requests: Array<{ named: Array<string>; loaded: Array<string> }> = [];
+        const record =
+          (answer: AssistantMessage): FauxResponseStep =>
+          (request) =>
+            Effect.sync(() => {
+              requests.push({
+                named: request.messages.flatMap((message) =>
+                  (message.role === "user" || message.role === "toolResult") &&
+                  !Predicate.isString(message.content)
+                    ? message.content.flatMap((block) =>
+                        block.type === "file" ? [`${message.role}:${block.file.id}`] : [],
+                      )
+                    : [],
+                ),
+                loaded: Array.from(request.files ?? [], ([id, bytes]) => `${id}:${bytes.length}`),
+              });
+              return answer;
+            });
+        const models: Array<string> = [];
+        // Loads the photo and leaves the chart, as a hook does with a file its model cannot read.
+        const load = Hook.generation({
+          beforeRequest: ({ messages, model, files }) =>
+            Effect.sync(() => {
+              models.push(`${model.provider}/${model.id}:${model.input.join(",")}`);
+              return { messages, files: new Map([...files, [photo.id, new Uint8Array(3)]]) };
+            }),
+        });
+        const draw = tool("draw", () =>
+          Effect.succeed({ output: [text("drawn"), { type: "file" as const, file: chart }] }),
+        );
+        setup.faux.setResponses([record(calls(["draw", {}, "c1"])), record(DONE)]);
+        const storage = yield* freshStorage(backend);
+        const { harness, root } = yield* openChat(storage, setup, {
+          extensions: [hookExtension(load), toolExtension(draw)],
+        });
+        const settled = yield* root
+          .submit({ type: "input", content: [text("look"), { type: "file", file: photo }] })
+          .pipe(Effect.flatMap(settle));
+        assert.strictEqual(settled.status, "done");
+        assert.deepStrictEqual(models, ["faux/faux-1:text,image", "faux/faux-1:text,image"]);
+        assert.deepStrictEqual(requests, [
+          { named: ["user:file_1"], loaded: ["file_1:3"] },
+          { named: ["user:file_1", "toolResult:file_2"], loaded: ["file_1:3"] },
+        ]);
+        // The bytes went beside the messages: the entries hold the references, as submitted and as returned.
+        const entries = yield* allEntries(root);
+        assert.deepStrictEqual(entries[0]!.model, [
+          {
+            role: "user",
+            content: [text("look"), { type: "file", file: photo }],
+            timestamp: entries[0]!.model![0]!.timestamp,
+          },
+        ]);
+        assert.deepStrictEqual(results(entries)[0]!.content, [
+          text("drawn"),
+          { type: "file", file: chart },
+        ]);
         yield* harness.close;
       }),
     ),

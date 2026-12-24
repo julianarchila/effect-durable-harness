@@ -37,6 +37,7 @@ import { LiveDoc, type LiveState, type ToolSlot } from "../Live.ts";
 import {
   type AssistantMessage,
   DeferredHandle,
+  FileContent,
   type Message,
   ThinkingLevel,
   type ToolCall,
@@ -47,6 +48,7 @@ import {
   type GenerateRequest,
   ModelRef,
   Models,
+  type RequestFiles,
   type ResolvedModel,
   StreamOptions,
 } from "../Models.ts";
@@ -428,14 +430,18 @@ export const GenerationTask = Task.make({
         if (Option.isNone(model)) return yield* failNoModel(runtime, checkpoint.model);
         const view = yield* runtime.context(conversationId, { at: checkpoint.cutoff });
         let messages = view.messages;
+        let files: RequestFiles = new Map();
         yield* runtime.hooks.each("beforeRequest", (hook: GenerationHooks["beforeRequest"]) =>
-          Effect.map(hook({ messages }, runtime), (replaced) => {
-            if (replaced !== undefined) messages = replaced.messages;
+          Effect.map(hook({ messages, model: model.value, files }, runtime), (replaced) => {
+            if (replaced === undefined) return;
+            messages = replaced.messages;
+            files = replaced.files ?? files;
           }),
         );
         const sessionId = yield* ensureProviderSessionId(runtime);
         const request: GenerateRequest = {
           messages,
+          files,
           reasoning: checkpoint.thinkingLevel === "off" ? undefined : checkpoint.thinkingLevel,
           sessionId,
           options: checkpoint.streamOptions,
@@ -1862,8 +1868,8 @@ const yieldContinuation = (outcome: Task.TaskOutcome<Schema.Json>): UserContent 
 };
 
 /**
- * A completed `onYield` result whose `continue` is a user input: text, or a list of text items with their text and
- * image items with their data and MIME type. Only those fields are checked, and only they are kept: other keys of
+ * A completed `onYield` result whose `continue` is a user input: text, or a list of text items with their text,
+ * image items with their data and MIME type, and files. Only those fields are checked, and only they are kept: other keys of
  * an item, such as a malformed `textSignature`, are dropped.
  */
 const YieldDecisionResult = Schema.Struct({
@@ -1877,6 +1883,7 @@ const YieldDecisionResult = Schema.Struct({
           data: Schema.String,
           mimeType: Schema.String,
         }),
+        FileContent,
       ]),
     ),
   ]),

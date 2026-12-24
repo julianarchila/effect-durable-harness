@@ -20,6 +20,8 @@ import {
   type Message,
   type TextContent,
   ThinkingLevel,
+  type UserContent,
+  fileLine,
 } from "../Message.ts";
 import {
   type GenerateRequest,
@@ -127,7 +129,7 @@ Use this EXACT format:
 - [Any data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`;
+Keep each section concise. Preserve exact file paths, function names, and error messages. Copy every \`[file ...]\` line the conversation still needs exactly as written: its ID is how the file is asked for.`;
 
 /**
  * Built-in compaction task: select an old prefix of the model context, summarize it, and place a summary
@@ -569,13 +571,15 @@ const summaryPrompt = (
  * Messages as plain text, so the summarizer reads a transcript
  * instead of continuing it. System messages and thinking are omitted: providers return summaries of the real
  * reasoning, and replayed thinking is often not part of the live context, so including it can make the request
- * larger than the context it summarizes. Visible text, tool calls and tool results record what happened.
+ * larger than the context it summarizes. Visible text, tool calls and tool results record what happened. A file is
+ * its line, so the summarizer can keep the ID a later request needs to ask for it, and a long result is cut
+ * before its files' lines, not through them; an inline image leaves nothing.
  */
 export const serializeConversation = (messages: ReadonlyArray<Message>): string => {
   const parts: Array<string> = [];
   for (const message of messages) {
     if (message.role === "user") {
-      const text = contentText(message.content);
+      const text = lines(contentText(message.content), message.content);
       if (text.length > 0) parts.push(`[User]: ${text}`);
     } else if (message.role === "assistant") {
       const text = message.content.flatMap((content) =>
@@ -593,21 +597,29 @@ export const serializeConversation = (messages: ReadonlyArray<Message>): string 
       if (text.length > 0) parts.push(`[Assistant]: ${text.join("\n")}`);
       if (calls.length > 0) parts.push(`[Assistant tool calls]: ${calls.join("; ")}`);
     } else if (message.role === "toolResult") {
-      const text = contentText(message.content);
-      if (text.length > 0) parts.push(`[Tool result]: ${truncate(text, TOOL_RESULT_MAX_CHARS)}`);
+      const text = lines(
+        truncate(contentText(message.content), TOOL_RESULT_MAX_CHARS),
+        message.content,
+      );
+      if (text.length > 0) parts.push(`[Tool result]: ${text}`);
     }
   }
   return parts.join("\n\n");
 };
 
-const contentText = (
-  content: string | ReadonlyArray<{ readonly type: string; readonly text?: string }>,
-): string =>
+const contentText = (content: UserContent): string =>
   Predicate.isString(content)
     ? content
-    : content
-        .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
-        .join("\n");
+    : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+
+/** `text`, then the lines of the files of `content`. */
+const lines = (text: string, content: UserContent): string =>
+  [
+    ...(text.length > 0 ? [text] : []),
+    ...(Predicate.isString(content)
+      ? []
+      : content.flatMap((block) => (block.type === "file" ? [fileLine(block.file)] : []))),
+  ].join("\n");
 
 const truncate = (text: string, maxChars: number): string =>
   text.length <= maxChars

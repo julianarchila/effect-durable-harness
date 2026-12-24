@@ -175,6 +175,8 @@ const contract = (name: string, make: Effect.Effect<Sandbox, never, Scope.Scope>
         const id = nextId();
         yield* sandbox.kill(id);
         yield* sandbox.spawn(command(id, "echo hello; exit 3"));
+        // Its runner records its pid before it finds the id killed, and is running until it ends.
+        yield* exited(sandbox, id);
         assert.deepStrictEqual(yield* sandbox.status(id), { _tag: "Exited", exitCode: -1 });
         assert.strictEqual((yield* sandbox.output(id, 100)).text, "");
       }),

@@ -14,10 +14,13 @@ import type {
   TranscriptGap,
   TranscriptView,
 } from "@effect-durable-harness/core/ConversationTranscript";
-import type {
-  AssistantMessage,
-  Message,
-  ToolResultMessage,
+import {
+  type AssistantMessage,
+  type FileRef,
+  type Message,
+  type ToolResultMessage,
+  UserContent,
+  type UserMessage,
 } from "@effect-durable-harness/core/Message";
 import type { EntryRecord } from "@effect-durable-harness/core/Records";
 import * as Option from "effect/Option";
@@ -70,6 +73,8 @@ export interface EntryView {
   readonly at: number | undefined;
   readonly toolCalls: ReadonlyArray<ToolCallView>;
   readonly toolResult: ToolResultView | undefined;
+  /** The files of a user's message or of a tool's result, in their order. */
+  readonly files: ReadonlyArray<FileRef>;
   /** The response stopped short: aborted by a restart or an abort, or failed. */
   readonly stopped: string | undefined;
 }
@@ -97,6 +102,7 @@ export interface LiveToolView {
 export interface QueuedView {
   readonly id: number;
   readonly text: string;
+  readonly files: ReadonlyArray<FileRef>;
   readonly steer: boolean;
 }
 
@@ -207,17 +213,21 @@ const contentText = (content: Message["content"]): string =>
     ? content
     : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 
-const inputText = (content: Schema.Json | undefined): string => {
-  if (Predicate.isString(content)) return content;
-  const parts = Schema.decodeUnknownOption(Schema.Array(Schema.Json))(content);
-  if (Option.isNone(parts)) return "";
-  return parts.value
-    .flatMap((part) => Option.toArray(Schema.decodeUnknownOption(TextPart)(part)))
-    .map((part) => part.text)
-    .join("");
-};
+const contentFiles = (
+  content: UserMessage["content"] | ToolResultMessage["content"],
+): ReadonlyArray<FileRef> =>
+  Predicate.isString(content)
+    ? noFiles
+    : content.flatMap((part) => (part.type === "file" ? [part.file] : []));
+
+const decodeInput = Schema.decodeUnknownOption(UserContent);
+
+/** A queued input's content, as the user's message it becomes holds it; one that is no such content shows empty. */
+const inputContent = (content: Schema.Json | undefined): UserContent =>
+  Option.getOrElse(decodeInput(content), () => "");
 
 const noCalls: ReadonlyArray<ToolCallView> = [];
+const noFiles: ReadonlyArray<FileRef> = [];
 
 const assistantOf = (message: AssistantMessage) => ({
   toolCalls: message.content.flatMap((part) =>
@@ -252,6 +262,7 @@ export const entryOf = (entry: EntryRecord): EntryView | undefined => {
     message,
     toolCalls: noCalls,
     toolResult: undefined,
+    files: noFiles,
     stopped: undefined,
   };
   if (message === undefined) {
@@ -262,11 +273,20 @@ export const entryOf = (entry: EntryRecord): EntryView | undefined => {
   if (message.role === "system") return undefined;
   const at = message.timestamp > 0 ? message.timestamp : undefined;
   const text = contentText(message.content);
-  if (message.role === "user") return { ...base, role: "user", text, at };
+  if (message.role === "user") {
+    return { ...base, role: "user", text, at, files: contentFiles(message.content) };
+  }
   if (message.role === "assistant") {
     return { ...base, role: "assistant", text, at, ...assistantOf(message) };
   }
-  return { ...base, role: "tool", text, at, toolResult: toolResultOf(message) };
+  return {
+    ...base,
+    role: "tool",
+    text,
+    at,
+    toolResult: toolResultOf(message),
+    files: contentFiles(message.content),
+  };
 };
 
 /**
@@ -325,11 +345,15 @@ export const make = (view: TranscriptView | null): ConversationState => {
     })),
     queued: (inbox?.items ?? [])
       .filter((item) => item.mode !== "write")
-      .map((item) => ({
-        id: item.id,
-        text: inputText(item.content),
-        steer: item.mode === "steer",
-      })),
+      .map((item) => {
+        const content = inputContent(item.content);
+        return {
+          id: item.id,
+          text: contentText(content),
+          files: contentFiles(content),
+          steer: item.mode === "steer",
+        };
+      }),
     model:
       agent?.model === undefined ? undefined : `${agent.model.provider}/${agent.model.modelId}`,
     toolNames: Option.getOrElse(toolNames, () => []),

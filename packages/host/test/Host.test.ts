@@ -7,10 +7,12 @@ import * as Extension from "@effect-durable-harness/core/Extension";
 import * as Harness from "@effect-durable-harness/core/Harness";
 import * as Signal from "@effect-durable-harness/core/Signal";
 import * as Task from "@effect-durable-harness/core/Task";
-import { TaskId } from "@effect-durable-harness/core/Ids";
+import { ROOT_CONVERSATION_ID, TaskId } from "@effect-durable-harness/core/Ids";
+import { FileId, type FileRef } from "@effect-durable-harness/core/Message";
 import { Tx } from "@effect-durable-harness/core/Tx";
 import * as FauxModel from "@effect-durable-harness/core/testing/FauxModel";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -25,7 +27,7 @@ import * as Tracer from "effect/Tracer";
 import * as OtlpExporter from "effect/observability/OtlpExporter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Host from "../src/Host.ts";
-import { decodeServerEvent } from "../src/SessionProtocol.ts";
+import { ClientCommand, decodeServerEvent } from "../src/SessionProtocol.ts";
 import {
   adapter,
   makeWorld,
@@ -141,6 +143,42 @@ const agentLayer = Harness.layer({
 const agent = Host.bindAgent<TestObject, FakeSocket>(adapter);
 
 const User = Schema.Struct({ username: Schema.String });
+
+const encodeCommand = Schema.encodeSync(Schema.fromJsonString(ClientCommand));
+
+/** The files of the Session, as an agent's Layer outputs a store of them. */
+class Catalog extends Context.Service<Catalog, ReadonlyMap<string, FileRef>>()(
+  "@effect-durable-harness/host/test/Host.test/Catalog",
+) {}
+
+class StoreDown extends Schema.TaggedError<StoreDown>()("StoreDown", {
+  ids: Schema.Array(Schema.String),
+}) {}
+
+const photo: FileRef = {
+  id: FileId.make("file_photo"),
+  name: "photo.png",
+  mediaType: "image/png",
+  size: 3,
+};
+const report: FileRef = {
+  id: FileId.make("file_report"),
+  name: "report.pdf",
+  mediaType: "application/pdf",
+  size: 9,
+};
+
+const catalogLayer = Layer.succeed(
+  Catalog,
+  new Map([photo, report].map((file) => [file.id, file])),
+);
+
+/** Each file's reference, from the catalog; none when it lacks one. */
+const fromCatalog = (ids: ReadonlyArray<FileId>) =>
+  Effect.gen(function* () {
+    const catalog = yield* Catalog;
+    return Option.all(ids.map((id) => Option.fromUndefinedOr(catalog.get(id))));
+  });
 
 /** Starts one instance over `world` in `scope`; closing the scope evicts it. */
 const start = <C>(world: World, scope: Scope.Scope, options: Host.AgentOptions<C, never> = {}) =>
@@ -556,6 +594,236 @@ describe("Host", () => {
       );
       assert.strictEqual(yield* instance.socket.send(() => true, { text: "hi" }), 1);
       yield* Scope.close(scope, Exit.void);
+    }),
+  );
+
+  /** Opens the session socket of an instance whose socket is `socket`, and answers how to send it commands. */
+  const connect = <RF>(socket: Host.SessionSocket<typeof User.Type, never, RF>) =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld();
+      const scope = yield* Scope.make();
+      // A model that answers every request, so each prompt's turn ends.
+      const faux = FauxModel.make();
+      const respond: FauxModel.FauxResponseFactory = () =>
+        Effect.sync(() => {
+          faux.appendResponses([respond]);
+          return FauxModel.text("ok");
+        });
+      faux.setResponses([respond]);
+      const answering = Harness.layer({ extensions: [] }).pipe(
+        Layer.provide(faux.layer),
+        Layer.provideMerge(catalogLayer),
+      );
+      const hosted = yield* agent(answering, {
+        storage: { keepAliveMs: KEEP_ALIVE_MS },
+        socket,
+      });
+      const instance = yield* hosted.start.pipe(
+        Effect.provide(Layer.mergeAll(Layer.succeed(TestObject, world), runtimeContext)),
+        Scope.provide(scope),
+      );
+      const root = yield* instance.harness
+        .ensureRoot({ agent: { model: { provider: "faux", modelId: "faux-1" } } })
+        .pipe(Effect.orDie);
+      const served = instance.methods();
+      yield* served.fetch.pipe(
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(
+            new Request("http://object/", { headers: { upgrade: "websocket" } }),
+          ),
+        ),
+      );
+      const connection = world.sockets[0]!;
+      let requests = 0;
+      /** Sends a `submit` and answers its result. */
+      const submit = (
+        content: string,
+        files?: ReadonlyArray<string>,
+        requestId = `r${++requests}`,
+      ) =>
+        Effect.gen(function* () {
+          const base = {
+            type: "submit" as const,
+            requestId,
+            conversationId: ROOT_CONVERSATION_ID,
+            content,
+          };
+          yield* served.webSocketMessage(
+            connection,
+            encodeCommand(
+              files === undefined ? base : { ...base, files: files.map((id) => FileId.make(id)) },
+            ),
+          );
+          // The turn the prompt started ends, so the next prompt is an entry and not a queued input.
+          yield* quiet(instance.harness);
+          for (const frame of connection.sent.toReversed()) {
+            const decoded = decodeServerEvent(frame);
+            if (
+              decoded._tag === "Success" &&
+              decoded.success.type === "result" &&
+              decoded.success.requestId === requestId
+            ) {
+              return decoded.success;
+            }
+          }
+          return yield* Effect.die(
+            new Error(`No result for ${requestId}: ${connection.sent.slice(-3).join(" | ")}`),
+          );
+        });
+      /** The content of each user entry, once there are `count` of them and the kernel is quiet. */
+      const userContents = (count: number) =>
+        Effect.gen(function* () {
+          for (let round = 0; round < 200; round++) {
+            yield* quiet(instance.harness);
+            const entries = yield* Stream.runCollect(root.entries({ order: "ascending" }));
+            const contents = Array.from(entries).flatMap((entry) => {
+              const message = entry.model?.[0];
+              return message?.role === "user" ? [message.content] : [];
+            });
+            if (contents.length >= count) return contents;
+            yield* Effect.yieldNow;
+          }
+          return yield* Effect.die(new Error(`fewer than ${count} user entries`));
+        });
+      return { submit, userContents, close: Scope.close(scope, Exit.void) };
+    });
+
+  it.effect("a prompt holds the references its socket answers for the files it names", () =>
+    Effect.gen(function* () {
+      const { submit, userContents, close } = yield* connect(
+        Host.socket({
+          connection: User,
+          accept: () => Effect.succeed({ username: "ana" }),
+          input: (user, content) => `[${user.username}] ${content}`,
+          files: (_user, ids) => fromCatalog(ids),
+        }),
+      );
+      assert.isTrue((yield* submit("look", [report.id, photo.id])).ok);
+      assert.isTrue((yield* submit("", [photo.id])).ok);
+      assert.isTrue((yield* submit("plain")).ok);
+      assert.deepStrictEqual(yield* userContents(3), [
+        [
+          { type: "text", text: "[ana] look" },
+          { type: "file", file: report },
+          { type: "file", file: photo },
+        ],
+        // `input` wrote text for a prompt that had none.
+        [
+          { type: "text", text: "[ana] " },
+          { type: "file", file: photo },
+        ],
+        "[ana] plain",
+      ]);
+      yield* close;
+    }),
+  );
+
+  it.effect("a prompt whose files its socket does not answer is refused, and submits nothing", () =>
+    Effect.gen(function* () {
+      const known = yield* connect(
+        Host.socket({
+          connection: User,
+          accept: () => Effect.succeed({ username: "ana" }),
+          files: (_user, ids) => fromCatalog(ids),
+        }),
+      );
+      assert.deepStrictEqual(yield* known.submit("look", [photo.id, "file_other"]), {
+        type: "result",
+        requestId: "r1",
+        ok: false,
+        error: { code: "invalid", message: "The prompt's files were refused" },
+      });
+      assert.deepStrictEqual(yield* known.userContents(0), []);
+      yield* known.close;
+
+      // Fewer references than IDs, or the references of other files, are not the files the client named.
+      const other = yield* connect(
+        Host.socket({
+          connection: User,
+          accept: () => Effect.succeed({ username: "ana" }),
+          files: () => Effect.succeedSome([photo]),
+        }),
+      );
+      assert.strictEqual((yield* other.submit("look", [photo.id, report.id])).ok, false);
+      assert.strictEqual((yield* other.submit("look", [report.id])).ok, false);
+      assert.deepStrictEqual(yield* other.userContents(0), []);
+      yield* other.close;
+
+      const none = yield* connect(
+        Host.socket({ connection: User, accept: () => Effect.succeed({ username: "ana" }) }),
+      );
+      assert.deepStrictEqual(yield* none.submit("look", [photo.id]), {
+        type: "result",
+        requestId: "r1",
+        ok: false,
+        error: { code: "invalid", message: "This socket takes no files" },
+      });
+      assert.deepStrictEqual(yield* none.userContents(0), []);
+      yield* none.close;
+    }),
+  );
+
+  it.effect("a prompt sent again answers its submission, whatever its files are by then", () =>
+    Effect.gen(function* () {
+      let stored = true;
+      const { submit, userContents, close } = yield* connect(
+        Host.socket({
+          connection: User,
+          accept: () => Effect.succeed({ username: "ana" }),
+          files: (_user, ids) =>
+            Effect.suspend(() => (stored ? fromCatalog(ids) : Effect.succeedNone)),
+        }),
+      );
+      const first = yield* submit("look", [photo.id], "same");
+      stored = false;
+      assert.deepStrictEqual(yield* submit("look", [photo.id], "same"), first);
+      assert.isTrue(first.ok);
+      assert.strictEqual((yield* userContents(1)).length, 1);
+      yield* close;
+    }),
+  );
+
+  it.effect("a prompt whose files cannot be read fails, to be sent again", () =>
+    Effect.gen(function* () {
+      const { submit, userContents, close } = yield* connect(
+        Host.socket({
+          connection: User,
+          accept: () => Effect.succeed({ username: "ana" }),
+          files: (_user, ids) => Effect.fail(new StoreDown({ ids })),
+        }),
+      );
+      assert.deepStrictEqual(yield* submit("look", [photo.id]), {
+        type: "result",
+        requestId: "r1",
+        ok: false,
+        error: { code: "failed", message: "The prompt's files could not be read" },
+      });
+      assert.deepStrictEqual(yield* userContents(0), []);
+      yield* close;
+    }),
+  );
+
+  it.effect("a prompt whose files get no answer fails once the socket stops waiting", () =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const { submit, userContents, close } = yield* connect(
+        Host.socket({
+          connection: User,
+          accept: () => Effect.succeed({ username: "ana" }),
+          files: () => Effect.andThen(Deferred.succeed(asked, undefined), Effect.never),
+        }),
+      );
+      const waiting = yield* Effect.forkChild(submit("look", [photo.id]));
+      // The clock moves once the socket waits for the answer.
+      yield* Deferred.await(asked);
+      yield* TestClock.adjust(Host.FILES_TIMEOUT);
+      assert.deepInclude(yield* Fiber.join(waiting), {
+        ok: false,
+        error: { code: "failed", message: "The prompt's files could not be read" },
+      });
+      assert.deepStrictEqual(yield* userContents(0), []);
+      yield* close;
     }),
   );
 

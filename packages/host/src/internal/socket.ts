@@ -52,18 +52,24 @@ import {
   type ServerEvent,
 } from "../SessionProtocol.ts";
 import { ConversationNotFound } from "./errors.ts";
+import * as PromptFiles from "./promptFiles.ts";
 import * as Receipts from "./receipts.ts";
 
 // ─── Configuration ─────────────────────────────────────────────────────────
 
 /** The session socket's configuration, as `Host.socket` builds it. */
-export interface SocketConfig<C, R = never> {
+export interface SocketConfig<C, R = never, RF = never> {
   /** The connection state's schema; it encodes to the JSON kept in the socket's attachment. */
   readonly connection: Schema.Codec<C, Schema.Json>;
   /** Authorizes an upgrade: `None` refuses it (`REFUSED_CLOSE_CODE`). */
   readonly accept: (request: HttpServerRequest) => Effect.Effect<Option.Option<C>, never, R>;
   /** Rewrites a prompt before it is submitted. */
   readonly input: (connection: C, content: string) => string;
+  /**
+   * The references of the files a prompt names, in their order; `None` refuses the prompt. Absent: the socket takes
+   * no files.
+   */
+  readonly files: PromptFiles.Resolve<C, RF> | undefined;
   /** What the other watchers see of a connection in `presence` events, from its encoded state. */
   readonly peer: (connection: Schema.Json) => Schema.Json;
   /** Checks and normalizes a presence value; `None` rejects it. Absent: presence is off. */
@@ -227,7 +233,9 @@ type CommandError =
   | WithdrawRefused
   | AttachmentFull
   | TooWatched
-  | TooManyAborts;
+  | TooManyAborts
+  | PromptFiles.FilesRefused
+  | PromptFiles.FilesUnavailable;
 
 class ReadOnly extends Schema.TaggedError<ReadOnly>()("ReadOnly", {}) {
   override get message(): string {
@@ -276,6 +284,7 @@ const protocolError = (error: CommandError): ProtocolError => {
       return { code: "busy", message: error.message };
     case "AttachmentFull":
     case "TooWatched":
+    case "FilesRefused":
     // A submission the kernel rejects; the socket's prompts never set `whenIdle`.
     case "ConversationIdle":
       return { code: "invalid", message: error.message };
@@ -684,12 +693,27 @@ export const make = <C>(
               yield* writes;
               const conversation = yield* requireConversation(command.conversationId);
               const connection = decodeConnection(attachment.connection);
-              const content = Option.match(connection, {
+              const prompt = Option.match(connection, {
                 onNone: () => command.content,
                 onSome: (value) => config.input(value, command.content),
               });
-              // A resent command (same request ID) answers the existing submission. While the agent works, the
-              // input waits in the conversation's durable inbox.
+              const ids = command.files ?? [];
+              // A resent prompt answers the submission it made: its files are the ones answered then, and may
+              // be gone by now.
+              const sent =
+                ids.length === 0
+                  ? Option.none()
+                  : yield* harness.submissionByRequest(conversation.id, command.requestId);
+              if (Option.isSome(sent)) {
+                return { conversationId: conversation.id, submissionId: sent.value.id };
+              }
+              const content =
+                ids.length === 0
+                  ? prompt
+                  : yield* PromptFiles.content(config.files, connection, prompt, ids);
+              // The kernel answers the existing submission to a resent command too (same request ID); the lookup
+              // above only spares resolving its files again. While the agent works, the input waits in the
+              // conversation's durable inbox.
               const submission = yield* conversation.submit({
                 type: "input",
                 content,

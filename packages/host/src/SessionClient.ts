@@ -32,6 +32,7 @@
  */
 import type { Cursor } from "@effect-durable-harness/core/AgentStorage";
 import * as ConversationTranscript from "@effect-durable-harness/core/ConversationTranscript";
+import type { FileRef } from "@effect-durable-harness/core/Message";
 import type { EntryRecord } from "@effect-durable-harness/core/Records";
 import type { ConversationView } from "@effect-durable-harness/core/View";
 import * as Effect from "effect/Effect";
@@ -47,6 +48,7 @@ import {
   type ConversationWindow,
   decodeServerEvent,
   encodeClientCommand,
+  encodeClientCommandResult,
   ErrorCode,
   type Peer,
   REFUSED_CLOSE_CODE,
@@ -97,6 +99,8 @@ export interface SessionState {
 export interface Sending {
   readonly requestId: string;
   readonly content: string;
+  /** The prompt's files, as `submit` was given them. */
+  readonly files: ReadonlyArray<FileRef>;
 }
 
 /**
@@ -183,6 +187,11 @@ export interface SessionClientOptions {
  */
 export interface SubmitOptions {
   readonly whenBusy?: WhenBusy | undefined;
+  /**
+   * The prompt's files, each stored before this runs (an upload answers its reference). With files, `content` may
+   * be empty. The object is sent their IDs alone, and reads the references from the application.
+   */
+  readonly files?: ReadonlyArray<FileRef> | undefined;
 }
 
 /**
@@ -253,6 +262,8 @@ const OPEN = 1;
 /** A command waiting for its answer. */
 interface Pending {
   readonly command: Request;
+  /** The files of a `submit`, which the command names by ID. */
+  readonly files: ReadonlyArray<FileRef>;
   result: CommandResult | undefined;
   readonly waiters: Set<(result: CommandResult) => void>;
 }
@@ -358,7 +369,13 @@ export const make = (options: SessionClientOptions): SessionClient => {
   const sendingOf = (conversationId: number): ReadonlyArray<Sending> =>
     Array.from(outbox.values()).flatMap((pending) =>
       pending.command.type === "submit" && pending.command.conversationId === conversationId
-        ? [{ requestId: pending.command.requestId, content: pending.command.content }]
+        ? [
+            {
+              requestId: pending.command.requestId,
+              content: pending.command.content,
+              files: pending.files,
+            },
+          ]
         : [],
     );
 
@@ -411,6 +428,7 @@ export const make = (options: SessionClientOptions): SessionClient => {
         window === undefined
           ? { type: "watch", requestId, conversationId }
           : { type: "watch", requestId, conversationId, window },
+      files: [],
       result: undefined,
       waiters: new Set([
         (result) => {
@@ -481,15 +499,18 @@ export const make = (options: SessionClientOptions): SessionClient => {
 
   const enqueue = (
     command: Request,
+    files: ReadonlyArray<FileRef> = [],
   ): Effect.Effect<CommandResult & { readonly ok: true }, CommandFailed> => {
-    const pending: Pending = { command, result: undefined, waiters: new Set() };
+    const pending: Pending = { command, files, result: undefined, waiters: new Set() };
+    const refuse = (error: ProtocolError) => {
+      pending.result = { type: "result", requestId: command.requestId, ok: false, error };
+    };
+    // A command the protocol does not take is refused here: in the outbox it would be sent at every reconnect.
+    const frame = encodeClientCommandResult(command);
     if (closed) {
-      pending.result = {
-        type: "result",
-        requestId: command.requestId,
-        ok: false,
-        error: { code: "failed", message: "The session client is closed" },
-      };
+      refuse({ code: "failed", message: "The session client is closed" });
+    } else if (Result.isFailure(frame)) {
+      refuse({ code: "invalid", message: frame.failure.message });
     } else {
       outbox.set(command.requestId, pending);
       write(command);
@@ -634,7 +655,8 @@ export const make = (options: SessionClientOptions): SessionClient => {
   };
 
   /** A command made when its Effect runs. */
-  const command = (make: () => Request) => Effect.suspend(() => enqueue(make()));
+  const command = (make: () => Request, files?: ReadonlyArray<FileRef>) =>
+    Effect.suspend(() => enqueue(make(), files));
 
   open();
 
@@ -657,17 +679,18 @@ export const make = (options: SessionClientOptions): SessionClient => {
       ),
     submit: (conversationId, content, submitOptions) =>
       Effect.map(
-        command(() =>
-          submitOptions?.whenBusy === undefined
-            ? { type: "submit", requestId: nextRequestId(), conversationId, content }
-            : {
-                type: "submit",
-                requestId: nextRequestId(),
-                conversationId,
-                content,
-                whenBusy: submitOptions.whenBusy,
-              },
-        ),
+        command(() => {
+          const submit: Types.Mutable<Extract<ClientCommand, { readonly type: "submit" }>> = {
+            type: "submit",
+            requestId: nextRequestId(),
+            conversationId,
+            content,
+          };
+          const files = submitOptions?.files;
+          if (files !== undefined && files.length > 0) submit.files = files.map((file) => file.id);
+          if (submitOptions?.whenBusy !== undefined) submit.whenBusy = submitOptions.whenBusy;
+          return submit;
+        }, submitOptions?.files),
         (result) => result.submissionId ?? 0,
       ),
     withdraw: (conversationId, submissionId) =>

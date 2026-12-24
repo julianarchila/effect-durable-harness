@@ -19,6 +19,7 @@
  *
  * @since 0.0.0
  */
+import { FileId } from "@effect-durable-harness/core/Message";
 import * as Schema from "effect/Schema";
 
 /**
@@ -28,6 +29,22 @@ import * as Schema from "effect/Schema";
  * @since 0.0.0
  */
 export const MAX_CONTENT_CHARACTERS = 100_000;
+
+/**
+ * Maximum number of files a prompt names.
+ *
+ * @category constants
+ * @since 0.5.0
+ */
+export const MAX_SUBMIT_FILES = 20;
+
+/**
+ * Maximum length of a file's ID.
+ *
+ * @category constants
+ * @since 0.5.0
+ */
+export const MAX_FILE_ID_CHARACTERS = 128;
 
 /**
  * Maximum length of a request ID.
@@ -189,7 +206,8 @@ export type WhenBusy = typeof WhenBusy.Type;
 /**
  * A command of the client. `watch` follows a conversation's view, with an optional window; `unwatch` stops; `entries`
  * reads a page of a conversation's fork-aware history (`Conversation.entries`, at most `limit` entries, with `more`
- * when the range goes on); `create` and `fork` make an ownerless conversation; `submit` admits a prompt; `withdraw`
+ * when the range goes on); `create` and `fork` make an ownerless conversation; `submit` admits a prompt, with the
+ * files it names; `withdraw`
  * removes a queued one; `abort` stops a conversation's work; `presence` sets (or, with `null`, clears) this
  * connection's presence in a watched conversation.
  *
@@ -224,9 +242,29 @@ export const ClientCommand = Schema.Union([
     type: Schema.Literal("submit"),
     requestId: RequestId,
     conversationId: Id,
-    content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_CONTENT_CHARACTERS)),
+    /** The prompt's text. It may be empty when the prompt names files. */
+    content: Schema.String.check(Schema.isMaxLength(MAX_CONTENT_CHARACTERS)),
+    /**
+     * The IDs of the prompt's files, stored before the command is sent. The socket reads their references from the
+     * application (`Host.socket`'s `files`); one that takes no files refuses the command.
+     */
+    files: Schema.optionalKey(
+      Schema.Array(FileId.check(Schema.isMaxLength(MAX_FILE_ID_CHARACTERS))).check(
+        Schema.isMaxLength(MAX_SUBMIT_FILES),
+        Schema.makeFilter(
+          (ids) => new Set(ids).size === ids.length || "A prompt names a file once",
+        ),
+      ),
+    ),
     whenBusy: Schema.optionalKey(WhenBusy),
-  }),
+  }).check(
+    Schema.makeFilter(
+      (command) =>
+        command.content.length > 0 ||
+        (command.files?.length ?? 0) > 0 ||
+        "A prompt needs text or a file",
+    ),
+  ),
   Schema.Struct({
     type: Schema.Literal("withdraw"),
     requestId: RequestId,
@@ -415,6 +453,14 @@ export const decodeClientCommand = Schema.decodeUnknownResult(Schema.fromJsonStr
  * @since 0.0.0
  */
 export const encodeClientCommand = Schema.encodeSync(Schema.fromJsonString(ClientCommand));
+
+/**
+ * Encodes a client frame, or answers why the command is none the protocol takes.
+ *
+ * @category codecs
+ * @since 0.5.0
+ */
+export const encodeClientCommandResult = Schema.encodeResult(Schema.fromJsonString(ClientCommand));
 
 /**
  * Decodes an object frame.

@@ -16,16 +16,11 @@ import type { ContextView } from "../ContextView.ts";
 import type { EntryQuery } from "../AgentStorage.ts";
 import type { EntryId } from "../Ids.ts";
 import { deepFreeze } from "./freeze.ts";
-import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from "../Message.ts";
+import type { Message, ToolCall, ToolResultMessage } from "../Message.ts";
 import type { ContextEdit, EntryRecord } from "../Records.ts";
 import { SystemEntry } from "../Entry.ts";
+import { EXCLUDED_STOP_REASONS, keepText, responseOf } from "./response.ts";
 
-// These assistant messages stay in the transcript but never reach a provider.
-const EXCLUDED_STOP_REASONS: ReadonlySet<AssistantMessage["stopReason"]> = new Set([
-  "aborted",
-  "error",
-  "deferred",
-]);
 const MISSING_RESULT_TEXT = "Tool result unavailable: history ends before this call completed.";
 
 /** Head marker and newest visible entry that fix one committed context range. */
@@ -276,6 +271,11 @@ export const contribute = (
   edit: ContextEdit | undefined,
 ): ReadonlyArray<Message> => {
   if (edit?.action === "omit") return [];
+  if (edit?.action === "keep") {
+    // Its target was checked to be a response when the edit was appended.
+    const response = responseOf(entry);
+    return response === undefined ? [] : keepText(response, edit.text);
+  }
   const replaced = edit?.action === "replace" ? edit.messages : undefined;
   const contributed = replaced ?? entry.model ?? [];
   return contributed.filter(

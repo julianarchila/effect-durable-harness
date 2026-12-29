@@ -948,6 +948,7 @@ describeEachBackend("conversation context", (backend) => {
               const written: Array<EntryRecord> = [];
               const calls: Array<string> = [];
               let next = 0;
+              let forkedAt = Number.POSITIVE_INFINITY;
               const draft = (): EntryDraft => {
                 const pick = random(14);
                 if (pick < 3) {
@@ -988,13 +989,23 @@ describeEachBackend("conversation context", (backend) => {
                 const target = written[random(written.length)];
                 if (pick < 12 && target !== undefined) {
                   const omit = random(2) === 0;
-                  count(omit ? "omit" : "replace");
+                  // A keep edit's target must be visible; the other edits ignore one that is not.
+                  const keep =
+                    target.model?.[0]?.role === "assistant" &&
+                    (target.conversationId !== conversation.id || target.id <= forkedAt);
+                  count(omit ? "omit" : keep ? "keep" : "replace");
                   return {
                     kind: "edit",
                     edits: [
                       omit
                         ? { target: target.id, action: "omit" }
-                        : { target: target.id, action: "replace", messages: [user(`r${next++}`)] },
+                        : keep
+                          ? { target: target.id, action: "keep", text: `k${next++}` }
+                          : {
+                              target: target.id,
+                              action: "replace",
+                              messages: [user(`r${next++}`)],
+                            },
                     ],
                   };
                 }
@@ -1043,7 +1054,9 @@ describeEachBackend("conversation context", (backend) => {
                 }
               }
               // A fork sees its parent's entries through the fork point and extends with its own.
-              const fork = yield* conversation.fork(written[random(written.length)]!.id, ownerless);
+              const at = written[random(written.length)]!.id;
+              const fork = yield* conversation.fork(at, ownerless);
+              forkedAt = at;
               for (let step = 0; step < 20; step++) {
                 assert.deepStrictEqual(yield* runtime.context(fork.id), yield* fork.context());
                 yield* append(fork.id);
@@ -1076,7 +1089,7 @@ describeEachBackend("conversation context", (backend) => {
             "baseline past assistant",
             "note",
           ];
-          for (const category of [...categories, "omit", "replace", "head"]) {
+          for (const category of [...categories, "omit", "replace", "keep", "head"]) {
             assert.isAbove(seen.get(category) ?? 0, 0, category);
           }
           yield* opened.h.close;

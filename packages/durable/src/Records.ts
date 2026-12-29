@@ -62,7 +62,19 @@ export const ConversationRecord = Schema.Struct({
 export type ConversationRecord = typeof ConversationRecord.Type;
 
 /**
- * An immutable override of one visible entry's contribution to model context.
+ * An immutable override of what one visible entry contributes to model context. The entry itself does not change, and
+ * its newest edit replaces the earlier ones.
+ *
+ * - `omit`: nothing.
+ * - `replace`: other messages.
+ * - `keep`: a model response that says only `text`, for a response its reader did not receive as the model wrote it: an
+ *   answer that was stopped, cut short, or never delivered. The tool calls that ran stay, with their results.
+ *   `text` is taken as given, whether or not the response holds it word for word. An empty `text` keeps only those
+ *   calls, or nothing. It also brings back an aborted or failed response, which otherwise contributes nothing. When a
+ *   complete response says exactly `text`, it stays untouched. The target must be a visible entry whose `model` is one
+ *   assistant message; otherwise the write is rejected.
+ *
+ * An edit of an entry that a compaction already summarized changes nothing.
  *
  * @category entries
  * @since 0.0.0
@@ -74,6 +86,12 @@ export const ContextEdit = Schema.Union([
     action: Schema.Literal("replace"),
     /** Checked when the entry is appended, as `model`. */
     messages: Schema.Array(Message),
+  }),
+  Schema.Struct({
+    target: EntryId,
+    action: Schema.Literal("keep"),
+    /** All the text of the response that its reader received. */
+    text: Schema.String,
   }),
 ]);
 /**

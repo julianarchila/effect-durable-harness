@@ -153,6 +153,17 @@ export class InvalidJson extends Schema.TaggedError<InvalidJson>()("InvalidJson"
 }) {}
 
 /**
+ * Reason of a `CommitRejected`: a context edit does not apply to its target,
+ * such as a `keep` of an entry that is not a model response.
+ *
+ * @category errors
+ * @since 0.6.0
+ */
+export class InvalidEdit extends Schema.TaggedError<InvalidEdit>()("InvalidEdit", {
+  message: Schema.String,
+}) {}
+
+/**
  * Reason of a `CommitRejected`: a fork cannot select one unambiguous stored
  * source.
  *
@@ -176,6 +187,7 @@ export type CommitRejectedReason =
   | TaskConflict
   | SubmissionConflict
   | InvalidJson
+  | InvalidEdit
   | ForkConflict;
 
 /**
@@ -194,6 +206,7 @@ export class CommitRejected extends Schema.TaggedError<CommitRejected>()("Commit
     TaskConflict,
     SubmissionConflict,
     InvalidJson,
+    InvalidEdit,
     ForkConflict,
   ]),
 }) {

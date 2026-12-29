@@ -64,10 +64,19 @@ describe("decideReplay", () => {
 });
 
 describe("toolAbortResult", () => {
-  it("says aborted for an ordinary abort, whatever the phase", () => {
-    const expected = { code: "aborted", message: "Tool work was aborted" };
-    assert.deepStrictEqual(ToolPlan.toolAbortResult(undefined, "call", "work"), expected);
-    assert.deepStrictEqual(ToolPlan.toolAbortResult(undefined, "execute", "work"), expected);
+  it("says interrupted for an ordinary abort after the call's intent, and aborted otherwise", () => {
+    assert.deepStrictEqual(ToolPlan.toolAbortResult(undefined, "execute", "work"), {
+      code: "interrupted",
+      message: "Tool work was aborted and may have partially run",
+    });
+    assert.deepStrictEqual(ToolPlan.toolAbortResult(undefined, "call", "work"), {
+      code: "aborted",
+      message: "Tool work was aborted before it ran",
+    });
+    assert.deepStrictEqual(ToolPlan.toolAbortResult(undefined, "parked", "work"), {
+      code: "aborted",
+      message: "Tool work was aborted while it waited, after it had started",
+    });
   });
 
   it("says interrupted for a call abandoned by a restart after its intent", () => {

@@ -463,7 +463,7 @@ describeEachBackend("tool recovery", (backend) => {
         const [result] = results(yield* allEntries(opened.root));
         assert.strictEqual(
           text(result),
-          "run 1\n|<harness>\n[error] Tool work was aborted\n</harness>",
+          "run 1\n|<harness>\n[error] Tool work was aborted and may have partially run\n</harness>",
         );
         yield* opened.harness.close;
       }),

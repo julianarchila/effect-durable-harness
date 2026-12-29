@@ -1303,7 +1303,7 @@ describeEachBackend("nested tool calls", (backend) => {
           assert.notProperty(result, "details");
           assert.deepStrictEqual(
             result?.diagnostics.map((diagnostic) => diagnostic.code),
-            ["aborted"],
+            ["interrupted"],
           );
           yield* harness.close;
         }),

@@ -94,39 +94,48 @@ export const restartLimitEnding = (name: string, cutOff: string) => {
   } as const;
 };
 
-/** The diagnostic an abort handler writes. */
+/** The diagnostic of a call that an abort ended. */
 export interface ToolAbortResult {
   readonly code: "aborted" | "interrupted" | "abandoned";
   readonly message: string;
 }
 
 /**
- * An ordinary abort says `aborted`; one abandoned after a restart
- * (`TaskOptions.abandonOnRestart`) says whether the call may have run: after its intent, `interrupted`,
- * before it, `abandoned`.
+ * Says how far the call got, since the model decides from it whether to repeat the call. After its intent, whatever
+ * ended it, the call is `interrupted`: its code was cut off and may have acted outside the Session. Otherwise no
+ * code of the tool was cut off, and the call is `aborted`, or `abandoned` after a restart
+ * (`TaskOptions.abandonOnRestart`).
  */
 export const toolAbortResult = (
   reason: "restart" | undefined,
   phase: ToolTaskCheckpoint["phase"],
   name: string,
 ): ToolAbortResult => {
-  if (reason !== "restart") return { code: "aborted", message: `Tool ${name} was aborted` };
-  if (phase === "execute") {
-    return {
-      code: "interrupted",
-      message: `Tool ${name} was interrupted by a restart and may have partially run`,
-    };
+  const restart = reason === "restart";
+  switch (phase) {
+    case "execute":
+      return {
+        code: "interrupted",
+        message: `Tool ${name} was ${restart ? "interrupted by a restart" : "aborted"} and may have partially run`,
+      };
+    case "parked":
+      return restart
+        ? {
+            code: "abandoned",
+            message: `Tool ${name} was parked: its caller ended with a restart`,
+          }
+        : {
+            code: "aborted",
+            message: `Tool ${name} was aborted while it waited, after it had started`,
+          };
+    case "call":
+      return restart
+        ? {
+            code: "abandoned",
+            message: `Tool ${name} was not started: its caller ended with a restart`,
+          }
+        : { code: "aborted", message: `Tool ${name} was aborted before it ran` };
   }
-  if (phase === "parked") {
-    return {
-      code: "abandoned",
-      message: `Tool ${name} was parked: its caller ended with a restart`,
-    };
-  }
-  return {
-    code: "abandoned",
-    message: `Tool ${name} was not started: its caller ended with a restart`,
-  };
 };
 
 /** The terminal state a settled call commits, with its result either way. */

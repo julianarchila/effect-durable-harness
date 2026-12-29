@@ -151,6 +151,21 @@ const described = (view: Context.ContextView): Array<string> => view.messages.ma
 const ids = (entries: ReadonlyArray<EntryRecord>): Array<EntryId> =>
   entries.map((entry) => entry.id);
 
+// Blocks with provider replay data.
+const thinking = (text: string) => ({
+  type: "thinking" as const,
+  thinking: text,
+  thinkingSignature: `signed ${text}`,
+});
+const said = (text: string) => ({ type: "text" as const, text, textSignature: "signed" });
+const called = (id: string) => ({
+  type: "toolCall" as const,
+  id,
+  name: `tool-${id}`,
+  arguments: {},
+  thoughtSignature: `signed ${id}`,
+});
+
 describe("Context", () => {
   it("returns the whole transcript without a head and excludes model-less entries from messages", () => {
     const t = transcript();
@@ -421,6 +436,111 @@ describe("Context", () => {
     assert.deepStrictEqual(Context.deriveContext(undefined, []), Context.emptyView());
   });
 
+  describe("a keep edit", () => {
+    /** The context of `message`, its calls' results, and a keep edit of it. */
+    const kept = (message: AssistantMessage, text: string): ReadonlyArray<Message> => {
+      const t = transcript();
+      const target = t.message(message);
+      for (const block of message.content) {
+        if (block.type === "toolCall") t.message(toolResult(block.id));
+      }
+      t.append({ kind: "edit", edits: [{ target: target.id, action: "keep", text }] });
+      return contextOf(t.entries).messages;
+    };
+    const replay = { responseId: "r1", rawStopReason: "raw", endTurn: true } as const;
+
+    it("makes an answer say only the text, without the thinking and replay data", () => {
+      const original = {
+        ...assistant(""),
+        ...replay,
+        content: [thinking("plan"), said("One. "), said("Two.")],
+      };
+      assert.deepStrictEqual(kept(original, "One, uh"), [
+        { ...assistant(""), content: [{ type: "text", text: "One, uh" }] },
+      ]);
+      assert.deepStrictEqual(kept(original, ""), []);
+    });
+
+    it("leaves a complete response that says exactly the text as the provider returned it", () => {
+      const original = {
+        ...assistant("", { stopReason: "length" }),
+        ...replay,
+        content: [thinking("plan"), said("One. "), said("Two.")],
+      };
+      assert.deepStrictEqual(kept(original, "One. Two."), [original]);
+    });
+
+    it("brings back an aborted, failed or deferred response, without the calls it never ran", () => {
+      for (const stopReason of ["aborted", "error", "deferred"] as const) {
+        const original = {
+          ...assistant("", { stopReason }),
+          errorMessage: "cut",
+          content: [thinking("plan"), said("One."), called("a")],
+        };
+        assert.deepStrictEqual(kept(original, "One."), [
+          { ...assistant(""), content: [{ type: "text", text: "One." }] },
+        ]);
+        assert.deepStrictEqual(kept(original, ""), []);
+      }
+      // A response cut by its length limit never ran its calls either.
+      assert.deepStrictEqual(
+        kept(
+          { ...assistant("", { stopReason: "length" }), content: [said("One."), called("a")] },
+          "On",
+        ).map(describeMessage),
+        ["assistant:On"],
+      );
+    });
+
+    it("keeps the calls that ran with their results, their signatures and the thinking before the text", () => {
+      const original = {
+        ...assistant("", { stopReason: "toolUse" }),
+        ...replay,
+        content: [
+          thinking("plan"),
+          said("Let me look."),
+          thinking("more"),
+          called("a"),
+          called("b"),
+        ],
+      };
+      const base = assistant("", { stopReason: "toolUse" });
+      const results = [toolResult("a"), toolResult("b")];
+      assert.deepStrictEqual(kept(original, "Let me"), [
+        {
+          ...base,
+          content: [thinking("plan"), { type: "text", text: "Let me" }, called("a"), called("b")],
+        },
+        ...results,
+      ]);
+      assert.deepStrictEqual(kept(original, ""), [
+        { ...base, content: [thinking("plan"), called("a"), called("b")] },
+        ...results,
+      ]);
+      // A reader can have received text the response does not hold, before its calls.
+      const silent = { ...base, content: [thinking("plan"), called("a")] };
+      assert.deepStrictEqual(kept(silent, "One moment"), [
+        { ...base, content: [thinking("plan"), { type: "text", text: "One moment" }, called("a")] },
+        toolResult("a"),
+      ]);
+    });
+
+    it("applies to the response itself, whatever earlier edits made of it", () => {
+      const t = transcript();
+      const target = t.message(assistant("One. Two. Three.", { stopReason: "aborted" }));
+      const edit = (each: ContextEdit) => t.append({ kind: "edit", edits: [each] });
+      edit({ target: target.id, action: "keep", text: "One." });
+      assert.deepStrictEqual(described(contextOf(t.entries)), ["assistant:One."]);
+      edit({ target: target.id, action: "keep", text: "One. Two." });
+      assert.deepStrictEqual(described(contextOf(t.entries)), ["assistant:One. Two."]);
+      edit({ target: target.id, action: "replace", messages: [user("gone")] });
+      assert.deepStrictEqual(described(contextOf(t.entries)), ["user:gone"]);
+      edit({ target: target.id, action: "keep", text: "One." });
+      assert.deepStrictEqual(described(contextOf(t.entries)), ["assistant:One."]);
+      assert.deepStrictEqual(t.entries[0]!.model, target.model);
+    });
+  });
+
   // Over the pure range functions: extending a kept range must equal deriving the whole range.
   it("derives the same view from extended reads as from whole reads", () => {
     // Deterministic pseudo-random transcript (32-bit LCG, high bits): calls and results in any
@@ -466,10 +586,13 @@ describe("Context", () => {
       const target = t.entries[random(t.entries.length)];
       if (pick < 12 && target !== undefined) {
         const omit = random(2) === 0;
-        count(omit ? "omit" : "replace");
+        const keep = target.model?.[0]?.role === "assistant";
+        count(omit ? "omit" : keep ? "keep" : "replace");
         const edit: ContextEdit = omit
           ? { target: target.id, action: "omit" }
-          : { target: target.id, action: "replace", messages: [user(`r${next++}`)] };
+          : keep
+            ? { target: target.id, action: "keep", text: `k${next++}` }
+            : { target: target.id, action: "replace", messages: [user(`r${next++}`)] };
         return { kind: "edit", edits: [edit] };
       }
       if (pick < 13 && target !== undefined) {
@@ -522,6 +645,7 @@ describe("Context", () => {
       "note",
       "omit",
       "replace",
+      "keep",
       "head",
     ];
     for (const category of categories) assert.isAbove(seen.get(category) ?? 0, 0, category);

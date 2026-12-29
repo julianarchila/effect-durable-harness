@@ -62,6 +62,7 @@ import {
   type CommitRejectedReason,
   type DocumentAccessError,
   ForkConflict,
+  InvalidEdit,
   InvalidJson,
   InvalidOwner,
   NotFound,
@@ -99,6 +100,7 @@ import {
 import { addressKey } from "./commit.ts";
 import { documentKey, incarnationKey, scopeKey, tableKeys, type Touch } from "./keys.ts";
 import { prepareForkDocumentCopies } from "./forks.ts";
+import { responseOf } from "./response.ts";
 import { doneAfterYield } from "./signal.ts";
 import * as SignalMemos from "./signalMemos.ts";
 
@@ -387,6 +389,14 @@ interface TransactionIdentity {
   /** The span of the commit's caller, which an admission inside the commit links or parents. */
   readonly caller: Tracer.AnySpan | undefined;
   /**
+   * The checks `appendEntry` makes of a draft, for one stored now and appended by a later commit: what a draft may
+   * reference never changes, so it passes there too.
+   */
+  readonly checkEntry: (
+    conversationId: ConversationId,
+    draft: EntryDraft,
+  ) => Effect.Effect<void, CommitRejected | StorageFailure | StorageRequestError | SessionFailed>;
+  /**
    * The stored carrier of a submission, staged in this commit or stored, for the
    * run its inputs start. Not a table read: it never refuses after a write.
    */
@@ -576,6 +586,74 @@ export const openTransaction = (
       return record;
     });
 
+  /** Entry `id` as `conversationId` sees it in this commit, among the entries and forks it staged too. */
+  const currentEntry = (
+    conversationId: ConversationId,
+    id: EntryId,
+  ): Effect.Effect<Option.Option<EntryRecord>, StorageError> =>
+    Effect.suspend(() => {
+      let created: ConversationRecord | undefined;
+      for (const write of writes) {
+        if (write.type === "conversation" && write.value.id === conversationId)
+          created = write.value;
+        if (
+          write.type === "entry" &&
+          write.value.id === id &&
+          write.value.conversationId === conversationId
+        ) {
+          return Effect.succeed(Option.some(write.value));
+        }
+      }
+      if (created === undefined) {
+        return Effect.map(
+          storage.visibleEntry(conversationId, id),
+          Option.map((found) => found.entry),
+        );
+      }
+      const parent = created.parent;
+      return parent === undefined || id > parent.at
+        ? Effect.succeed(Option.none())
+        : currentEntry(parent.conversationId, id);
+    });
+
+  /**
+   * Checks what the model reads of a draft: `model` and a replace edit's messages must be in the `Message` shape,
+   * which the column is typed with, and a keep edit's target must be a model response.
+   */
+  const checkEntry = (conversationId: ConversationId, draft: EntryDraft) =>
+    Effect.gen(function* () {
+      if (draft.model !== undefined && !isModel(draft.model)) {
+        return yield* reject(
+          new InvalidJson({ message: "Entry model is not an array of model messages" }),
+        );
+      }
+      for (const edit of draft.edits ?? []) {
+        if (edit.action === "replace" && !isModel(edit.messages)) {
+          return yield* reject(
+            new InvalidJson({ message: "A replace edit's messages are not model messages" }),
+          );
+        }
+        if (edit.action !== "keep") continue;
+        // An untyped caller's text would fail every later context read.
+        if (!Predicate.isString(edit.text)) {
+          return yield* reject(new InvalidJson({ message: "A keep edit's text is not a string" }));
+        }
+        const target = yield* currentEntry(conversationId, edit.target);
+        if (Option.isNone(target)) {
+          return yield* notFound(
+            `Entry ${edit.target} is not visible from conversation ${conversationId}`,
+          );
+        }
+        if (responseOf(target.value) === undefined) {
+          return yield* reject(
+            new InvalidEdit({
+              message: `Entry ${edit.target} is not a model response, so a keep edit has no text to keep`,
+            }),
+          );
+        }
+      }
+    });
+
   const appendEntry = (conversationId: ConversationId, draft: EntryDraft) =>
     write(
       Effect.gen(function* () {
@@ -592,18 +670,8 @@ export const openTransaction = (
           head,
           byTaskId: scope.taskId,
         });
-        // `model` must be strict JSON in the `Message` shape, which the column is typed with; so must a replace
-        // edit's.
-        if (draft.model !== undefined && !isModel(draft.model)) {
-          return yield* reject(
-            new InvalidJson({ message: "Entry model is not an array of model messages" }),
-          );
-        }
-        if (draft.edits?.some((edit) => edit.action === "replace" && !isModel(edit.messages))) {
-          return yield* reject(
-            new InvalidJson({ message: "A replace edit's messages are not model messages" }),
-          );
-        }
+        yield* checkEntry(conversationId, draft);
+        if (sealed) return yield* settled();
         // SAFETY: a strict-JSON copy of an `EntryDraft` plus the fields set here, whose `model` was checked,
         // is an `EntryRecord`.
         const record = copied as EntryRecord;
@@ -1558,6 +1626,7 @@ export const openTransaction = (
     host,
     hasTableWrite: () => hasTableWrite,
     caller,
+    checkEntry,
     submissionTrace: (id) =>
       Effect.suspend(() => {
         const staged = submissions.get(id);

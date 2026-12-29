@@ -448,6 +448,12 @@ export const admitSubmission = (
         return { id: created.id, status: "placed" };
       }
       case "Queue": {
+        // Rejected to the writer here: at the boundary it would fail the run that places it.
+        if (plan.queued.mode === "write") {
+          yield* (
+            transactionIdentity(tx)?.checkEntry(conversationId, plan.queued.entry) ?? Effect.void
+          );
+        }
         const created = yield* tx.createSubmission(
           withFields(origin, trace, {
             conversationId,

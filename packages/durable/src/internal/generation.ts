@@ -104,6 +104,7 @@ import { isContextOverflow } from "./classify.ts";
 import type { CompactionResult } from "../Compaction.ts";
 import * as Signal from "./signal.ts";
 import { appendToolResult, harnessError, ToolTask, type ToolTaskResult } from "./tool.ts";
+import { toolAbortResult } from "./toolPlan.ts";
 import { getCurrentTools } from "./transcript.ts";
 
 /** The deferred response a poll was fetching when the host died. */
@@ -749,9 +750,10 @@ export const GenerationTask = Task.make({
             // A call its request did not offer could not have run either way.
             const unoffered =
               live.tools?.find((slot) => slot.callId === call.id)?.unoffered === true;
+            const abort = toolAbortResult(undefined, "call", call.name);
             const result = unoffered
               ? harnessError("tool_unavailable", `Tool ${call.name} is not available`)
-              : harnessError("aborted", `Tool ${call.name} was aborted`);
+              : harnessError(abort.code, abort.message);
             yield* appendToolResult(conversationId, call, result, { timestamp: now });
           }
           yield* endRun(

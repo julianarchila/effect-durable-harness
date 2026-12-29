@@ -571,7 +571,7 @@ describeEachBackend("cancel", (backend) => {
           assert.deepStrictEqual(cancels, [{ wake: undefined, checkpoint: { build: 1 } }]);
           assert.deepStrictEqual(envs, ["/work"]);
           const [result] = results(yield* allEntries(root));
-          assert.include(text(result), "Tool ci was aborted");
+          assert.include(text(result), "Tool ci was aborted while it waited, after it had started");
           yield* harness.close;
         }),
       ),
@@ -610,7 +610,7 @@ describeEachBackend("cancel", (backend) => {
             reportMessages(setup).some((message) => message.includes("Tool ci cannot cancel")),
           );
           const [result] = results(yield* allEntries(next.root));
-          assert.include(text(result), "Tool ci was aborted");
+          assert.include(text(result), "Tool ci was aborted while it waited, after it had started");
           yield* next.harness.close;
         }),
       ),

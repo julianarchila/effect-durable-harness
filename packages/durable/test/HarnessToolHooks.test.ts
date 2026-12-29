@@ -547,7 +547,7 @@ describeEachBackend("afterTool on results rebuilt from the slot", (backend) => {
           assert.strictEqual((yield* settle(submission)).status, "unanswered");
           assert.deepStrictEqual(
             seen.map((each) => [each.call.id, codes(each.result)]),
-            [["c1", ["aborted"]]],
+            [["c1", ["interrupted"]]],
           );
           const messages = results(yield* allEntries(root));
           assert.strictEqual(messages.get("c1")?.isError, true);
@@ -576,7 +576,7 @@ describeEachBackend("afterTool on results rebuilt from the slot", (backend) => {
         assert.strictEqual((yield* settle(submission)).status, "unanswered");
         const entries = yield* allEntries(root);
         assert.isTrue(textOf(results(entries).get("c1")).startsWith(`work ${"o".repeat(40)}`));
-        assert.deepStrictEqual(diagnosticsOf(entries, "c1"), ["aborted"]);
+        assert.deepStrictEqual(diagnosticsOf(entries, "c1"), ["interrupted"]);
         assert.include(setup.reports.map(reportMessage), "hook failed");
         yield* harness.close;
       }),
@@ -618,11 +618,11 @@ describeEachBackend("afterTool on results rebuilt from the slot", (backend) => {
         assert.strictEqual((yield* settled(opened.harness, id)).status, "unanswered");
         assert.deepStrictEqual(
           seen.map((each) => codes(each.result)),
-          [["aborted"]],
+          [["interrupted"]],
         );
         const entries = yield* allEntries(opened.root);
         assert.isTrue(textOf(results(entries).get("c1")).startsWith(`work ${"o".repeat(40)}`));
-        assert.deepStrictEqual(diagnosticsOf(entries, "c1"), ["aborted"]);
+        assert.deepStrictEqual(diagnosticsOf(entries, "c1"), ["interrupted"]);
         const record = Option.getOrUndefined(yield* opened.harness.harness.getTask(taskId));
         assert.strictEqual(
           record?.state.status === "terminal" ? record.state.outcome.status : undefined,
@@ -1005,7 +1005,7 @@ describeEachBackend("calls to tools the request did not offer", (backend) => {
           yield* finished(root.abort());
           assert.strictEqual((yield* settle(submission)).status, "unanswered");
           const entries = yield* allEntries(root);
-          assert.deepStrictEqual(diagnosticsOf(entries, "c1"), ["aborted"]);
+          assert.deepStrictEqual(diagnosticsOf(entries, "c1"), ["interrupted"]);
           assert.deepStrictEqual(diagnosticsOf(entries, "c2"), ["tool_unavailable"]);
           yield* harness.close;
         }),

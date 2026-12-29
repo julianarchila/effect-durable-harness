@@ -1974,7 +1974,7 @@ describeEachBackend("tool progress and lifetime", (backend) => {
         const hooks = Hook.tool({
           // The abort handler's result runs the hooks too; only the executed call's waits.
           afterTool: (_call, result) =>
-            result.diagnostics?.some((diagnostic) => diagnostic.code === "aborted") === true
+            result.diagnostics?.some((diagnostic) => diagnostic.code === "interrupted") === true
               ? Effect.undefined
               : Deferred.succeed(inAfterTool, undefined).pipe(Effect.andThen(Effect.never)),
         });
@@ -2072,6 +2072,48 @@ describeEachBackend("tool progress and lifetime", (backend) => {
       ),
   );
 
+  it.effect("tells the model that a call aborted while it ran may have partially run", () =>
+    run(backend)(
+      Effect.gen(function* () {
+        const setup = chatSetup();
+        const booked = yield* Deferred.make<void>();
+        // The effect outside the Session is done; only its result is missing when the abort comes.
+        const book = tool("book", () =>
+          Deferred.succeed(booked, undefined).pipe(Effect.andThen(Effect.never)),
+        );
+        const later = tool("later", () => Effect.succeed({ output: [text("ran")] }));
+        setup.settings.toolExecution = "sequential";
+        setup.faux.setResponses([calls(["book", {}, "c1"], ["later", {}, "c2"]), DONE]);
+        const storage = yield* freshStorage(backend);
+        const { harness, root } = yield* openChat(storage, setup, {
+          extensions: [toolExtension(book), toolExtension(later)],
+        });
+        const submission = yield* root.submit({ type: "input", content: "go" });
+        yield* waitFor(Deferred.isDone(booked));
+        yield* root.abort();
+        assert.strictEqual((yield* settle(submission)).status, "unanswered");
+        yield* ask(root, "did you book it?");
+        const messages = (yield* root.context()).messages;
+        assert.deepStrictEqual(
+          messages.flatMap((message) =>
+            message.role === "toolResult" ? [resultText(message)] : [],
+          ),
+          [
+            "<harness>\n[error] Tool book was aborted and may have partially run\n</harness>",
+            "<harness>\n[error] Tool later was aborted before it ran\n</harness>",
+          ],
+        );
+        const codes = (yield* allEntries(root)).flatMap((entry) =>
+          ToolResultEntry.is(entry)
+            ? [entry.data.diagnostics.map((diagnostic) => diagnostic.code)]
+            : [],
+        );
+        assert.deepStrictEqual(codes, [["interrupted"], ["aborted"]]);
+        yield* harness.close;
+      }),
+    ),
+  );
+
   it.effect(
     "answers an aborted tool with only its durable output, discarding buffered output",
     () =>
@@ -2102,7 +2144,7 @@ describeEachBackend("tool progress and lifetime", (backend) => {
           yield* settle(submission);
           assert.strictEqual(
             resultText(results(yield* allEntries(root))[0]!),
-            "durable\n|<harness>\n[error] Tool slow was aborted\n</harness>",
+            "durable\n|<harness>\n[error] Tool slow was aborted and may have partially run\n</harness>",
           );
           yield* harness.close;
         }),

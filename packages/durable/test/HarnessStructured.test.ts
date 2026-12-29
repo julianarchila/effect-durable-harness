@@ -1978,7 +1978,10 @@ describeEachBackend("tool rounds", (backend) => {
             [true, true, true],
           );
           assert.deepStrictEqual(results[1]!.content, [
-            { type: "text", text: "<harness>\n[error] Tool two was aborted\n</harness>" },
+            {
+              type: "text",
+              text: "<harness>\n[error] Tool two was aborted before it ran\n</harness>",
+            },
           ]);
           assert.lengthOf(yield* tasksIn(harness, root, "core.tool"), 1);
           yield* harness.close;

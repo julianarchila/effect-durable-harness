@@ -293,7 +293,10 @@ describeEachBackend("a beforeTool sleep", (backend) => {
           "aborted",
         );
         assert.deepStrictEqual([runs.count, cancels.count], [0, 0]);
-        assert.include(text(results(yield* allEntries(root))[0]), "Tool bash was aborted");
+        assert.include(
+          text(results(yield* allEntries(root))[0]),
+          "Tool bash was aborted before it ran",
+        );
         yield* harness.close;
       }),
     ),
